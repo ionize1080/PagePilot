@@ -1,5 +1,7 @@
 # 参考工作区与分析底稿
 
+需要研读大量资料、跨表核验或分章写入时，参见 [长任务使用指南](AGENT-HARNESS.md)。并发研读与普通工作区读取使用相同的文件授权和版本校验。
+
 在 Chatbox 输入栏点击“工作区”。小窗覆盖在聊天上方，可点击关闭、外部区域或 Esc 收起；收起后只占一个按钮。浅色/深色、窄侧栏、键盘焦点及减少动态效果均有对应处理。采用 Web Component、Shadow DOM 和原生 Popover API，未增加框架依赖。布局参考 Apple 的 [Popover](https://developer.apple.com/design/human-interface-guidelines/popovers) 和 [拖放](https://developer.apple.com/design/human-interface-guidelines/drag-and-drop) 指南，并适配 Windows/Electron；不属于 Apple 原生控件或认证产品。
 
 ## 文件夹和虚拟整理可以混用
@@ -30,12 +32,16 @@ AI 先用 `workspace_list` 列目录，或 `workspace_find` 递归发现文件�
 | DOCX/DOCM | 段落、标题样式、表格行/单元格、页眉页脚、脚注尾注；嵌入图片可单独读取。宏不执行。 |
 | XLSX/XLSM/XLS | 工作表和单元格坐标、字面值、公式及缓存值；普通读取不重新计算。分析工具另执行受支持计算。 |
 | PPTX/PPTM | 幻灯片文字、表格、可读取的图表系列和备注；图片单独读取。不是完整页面渲染。 |
-| 旧 DOC/PPT | 直接解析 OLE 文档流中的当前正文/幻灯片，排除已删除版本；不启动 Office。复杂版式及专有对象可能不完整。 |
+| PPSX/PPSM、POTX/POTM、DOTX/DOTM、XLTX/XLTM | 放映文件及模板按对应 Office 文档解析。文字、图表、备注和嵌入图片的限制与其对应格式一致。 |
+| XLSB | 按工作表和行读取缓存值，不提供原公式或重算。 |
+| 旧 DOC/PPT、PPS、DOT、POT、XLT | 直接解析二进制文档或表格，不启动 Office。复杂版式及专有对象可能不完整。 |
 | MD/TXT/CSV/TSV/JSON/XML/YAML/日志/TeX | 文字块或行；保留位置，长块通过偏移量继续读取。 |
 | HTML/RTF/ODT/ODS/ODP/EPUB | 提取正文文本；HTML 不执行脚本、不访问远端资源。复杂结构不保证完整还原。 |
-| PNG/JPEG/WebP/GIF/BMP/TIFF | 按需输出图片或帧，最长边 1568 像素；模型必须具备视觉能力。 |
+| PNG/APNG、JPEG/JFIF、HEIC/HEIF、WebP、GIF、BMP、TIFF、AVIF、JPEG 2000、ICO、PPM/PGM/PBM、TGA | 按需输出图片或帧，最长边 1568 像素。模型必须具备视觉能力。 |
 
 扫描 PDF 没有文字层时，文字读取明确提示改用视觉；本地没有把 OCR 当成已完成的文字解析。多模态已用 Qwen 的 OpenAI 兼容接口实测；其他供应商适配需分别验证。加密、损坏、未知格式返回明确失败，不把乱码或预览图标当成正文。需要 Office 完整版式时可先导出 PDF。
+
+视图支持相对整页的 `region=[左,上,右,下]`，从左上角起每轴 0 到 1000。模型可以先看整页，再查看表头、脚注、图例等局部。局部从原始像素或 PDF 页面直接取得。当前 Word 正文的可见部分可用 `pagepilot_view` 核对。详见[长任务使用指南](AGENT-HARNESS.md)。
 
 ## 当前 Word 的 PDF/OLE 附件
 
@@ -71,11 +77,19 @@ AI 先用 `workspace_list` 列目录，或 `workspace_find` 递归发现文件�
 
 默认 `compatibility=excel2010`。`workspace_excel_info` 对 XLOOKUP、XMATCH、FILTER、SORT、UNIQUE、LET、TEXTJOIN、IFS、SWITCH、SEQUENCE、TAKE/DROP、CHOOSECOLS/CHOOSEROWS、VSTACK/HSTACK、文本拆分及 LAMBDA/MAP 等函数逐项探测，不用“版本 16”推断全部新功能。在已支持的机器上可显式使用 `compatibility=installed` 与 `dynamic=true` 保存新版公式；该文件可能需要新版 Excel。2010 上的查找、筛选、排序、去重可用 `transform` 得到等价结果表，但不会拥有动态数组的自动溢出行为。
 
-原生编辑接受 XLSX；XLS/XLSM/CSV/TSV 可先通过离线分析转为 XLSX 底稿。每批最多 40 项操作，每个区域最多 100001 行、200 列、200 万单元格；读取每批最多 100 行、50 列，长文本预览截断。输入中的宏、外部连接、嵌入对象、外部/结构化公式引用及不支持函数会明确拒绝。不提供 Power Query、Power Pivot/数据模型、Excel 内 Python、Copilot 或任意 VBA 执行。
+原生编辑以 XLSX 为底稿。用 `import_range` 将多份 XLSX、XLSM 或对应模板中的区域按值导入同一底稿。源文件的公式使用保存时的缓存，可能已经过时。用独立的 `formula` 操作写入要重算的公式，`write_range` 中以等号开头的文本仍是文本。用 `verify` 读取保存后的结果。XLS、CSV、TSV 可先通过离线分析转为 XLSX。每批最多 40 项操作，每个区域最多 100001 行、200 列、200 万单元格。读取每批最多 100 行、50 列，长文本预览截断。作为底稿打开的文件含宏、外部连接、嵌入对象、外部或结构化公式引用及不支持函数时会明确拒绝。不提供 Power Query、Power Pivot/数据模型、Excel 内 Python、Copilot 或任意 VBA 执行。
 
 当前实测机器为 Excel 16.0；Excel 2010 标准版仍需目标机验收。采用 2010 接口、公式约束和透视表版本不能替代旧版实机测试。函数版本差异参考 [Microsoft 函数版本说明](https://support.microsoft.com/en-us/excel/lookup-and-reference-functions-reference)，透视表版本参考 [Microsoft XlPivotTableVersionList](https://learn.microsoft.com/en-us/office/vba/api/excel.xlpivottableversionlist)。
 
+## 压缩包
+
+点击 ZIP、RAR、7z、TAR 或经 gzip、xz、bzip2、zstd 压缩的 TAR，按成员的目录和文件名浏览。模型使用 `workspace_list` 列出目录后，以包的文件编号再次调用同一工具选取成员。包内子目录显示为路径。普通目录搜索不会自动展开压缩包。
+
+ZIP 由内置 Python 处理。RAR、RAR5、7z 和 TAR 使用 Windows 自带的 libarchive，实际支持取决于系统。已测试本机的 RAR、RAR5 和 7z 样本。加密、多卷、嵌套压缩包、链接、特殊文件和危险路径会被跳过或明确报错。被略过的项目数量也可能包含目录。上限为 1 万项、单成员 64 MB、声明展开总量 512 MB、压缩比 1000 倍。选定成员在独立解析进程中使用临时文件，原始压缩包保持不变。压缩包版本变化后需要重新列出成员。
+
 ## 保存与准便携升级
+
+模型生成的“生成文稿”和“分析底稿”文件夹位于资料库顶部。文件夹、文件及其虚拟引用均标有“AI 生成”。在虚拟文件夹内移除引用保留原文件。在生成目录删除实际文件前会提示确认。Word、Markdown、TXT 保存在 `Workspaces/documents/<工作区ID>`。
 
 工作区保存在所配置 profile 目录下的 `Workspaces`，底稿在 `Workspaces/results/<工作区ID>`；不在版本安装目录。重启、切换聊天或启用新版本不会自动删除。用户可在“分析底稿”中导出完整 XLSX 或确认删除，默认一直保留。备份/迁移时保留整个 profile 目录。
 

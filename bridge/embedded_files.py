@@ -63,7 +63,7 @@ def unwrap(data, name='embedded', depth=0):
     raise ValueError('无法识别嵌入对象的实际文件格式。未启动 OLE 应用。')
 
 
-def process(package_path, operation='list', part=1, start=1, count=3, max_chars=6000, query='', page=1, asset=0, offset=0):
+def process(package_path, operation='list', part=1, start=1, count=3, max_chars=6000, query='', page=1, asset=0, offset=0, region=None):
     package = Path(package_path)
     if package.stat().st_size > 200 * 1024 * 1024:
         raise ValueError('对象快照过大。')
@@ -112,7 +112,7 @@ def process(package_path, operation='list', part=1, start=1, count=3, max_chars=
             elif operation == 'search':
                 result = files.search_file(**common, query=query, start=start)
             elif operation == 'view':
-                result = files.view_file(**common, page=page, asset=asset)
+                result = files.view_file(**common, page=page, asset=asset, region=region)
             else:
                 raise ValueError('操作须为 list / outline / read / search / view。')
             result.pop('file_id', None)

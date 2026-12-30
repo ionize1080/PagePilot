@@ -27,6 +27,12 @@ async def worker(operation, arguments):
                 raise ValueError('解析结果过大，请缩小读取范围。')
             result = json.loads(output)
             if 'error' in result:
+                if operation in ('analyze','excel_edit'):
+                    # The phase comes from the worker, independently of user
+                    # data and error text. Missing acknowledgements stay unknown.
+                    if result.get('phase') in ('before_commit','rolled_back'):
+                        raise ValueError('[PP_NO_COMMIT] 本次未保存，核对参数后可以修正。'+result['error'])
+                    raise ValueError('[PP_UNCONFIRMED] 写入结果未确认，请先检查现有底稿。'+result['error'])
                 raise ValueError(result['error'])
             return result['result']
         except asyncio.TimeoutError as exc:
@@ -39,7 +45,7 @@ async def worker(operation, arguments):
 
 @mcp.tool(annotations=READONLY)
 async def workspace_list(workspace_id: str, directory_id: str = '', cursor: int = 0, limit: int = 40) -> dict:
-    """List names and opaque IDs ONLY; never reads file contents. Use workspace_id from the current message. Empty directory_id lists selected sources; pass a folder ID to browse one level. cursor/limit paginate (limit<=100). A folder grant includes its non-hidden descendants, but not links. Never invent IDs or use other chats' workspaces."""
+    """List names and opaque IDs. Use the current workspace_id. Empty directory_id lists selected sources. Pass a folder ID or an archive file ID (ZIP, RAR, 7z, TAR) as directory_id. For archives inspect skipped count, select supported members by returned ID, never assume complete coverage. cursor/limit paginate (limit<=100). Do not invent IDs."""
     return await worker('list', locals())
 
 
@@ -63,7 +69,7 @@ async def workspace_search(workspace_id: str, file_id: str, query: str, start: i
 
 @mcp.tool(annotations=READONLY)
 async def workspace_outline(workspace_id: str, file_id: str, start: int = 1, count: int = 40, expected_revision: str | None = None) -> dict:
-    """Inspect a paged structural preview before detailed reads: paragraph/heading/table locations, sheet rows, slides/pages and embedded image IDs. count<=100. Previews are only 100 characters per unit. Follow next_start. Embedded Office images can be inspected by workspace_view(asset=index); image part names do not imply placement."""
+    """Paged document structure and image IDs. For XLSX/XLSM templates or workbooks, start/count count sheets, not rows. Returns sheet names, declared ranges and first-row samples. Use workspace_excel_read for cell details. Other formats return 100-char unit previews. count<=100. Follow next_start. Look at embedded images with workspace_view(asset=index)."""
     return await worker('outline', locals())
 
 
@@ -74,8 +80,8 @@ async def workspace_read_batch(workspace_id: str, requests: list[dict], max_char
 
 
 @mcp.tool(annotations=READONLY)
-async def workspace_view(workspace_id: str, file_id: str, page: int = 1, asset: int = 0, expected_revision: str | None = None) -> list:
-    """Inspect ONE PDF page, image/frame, or embedded Office image with a vision-capable model. Returns a standard MCP image, max 1568 pixels. page is 1-based; asset>0 is an embedded image index from workspace_outline. Use for scans/diagrams when text is insufficient. For Office page layout/complex charts ask for PDF export; never claim layout was inspected from an extracted image alone."""
+async def workspace_view(workspace_id: str, file_id: str, page: int = 1, asset: int = 0, expected_revision: str | None = None, region: list[int] | None = None) -> list:
+    """See one PDF page, image/frame, or embedded Office image (asset from workspace_outline). page is 1-based. Optional region=[left,top,right,bottom] in 0..1000 from top left of full page, e.g. [500,500,1000,1000] for bottom right. Crop before scaling for small print. Max 1568px. Office assets do not show page layout."""
     data = await worker('view', locals())
     image = data.pop('data')
     mime = data.pop('mimeType')
@@ -86,7 +92,8 @@ async def workspace_view(workspace_id: str, file_id: str, page: int = 1, asset: 
 async def workspace_analyze(workspace_id: str, file_id: str = '', sheet: str = '', header_row: int = 1,
         columns: list[str] | None = None, rows: list[list] | None = None, calculations: list[dict] | None = None,
         filters: list[dict] | None = None, group_by: list[str] | None = None, pivot_column: str = '',
-        metrics: list[dict] | None = None, missing: str = 'error', output_name: str = '分析底稿') -> dict:
+        metrics: list[dict] | None = None, missing: str = 'error', output_name: str = '分析底稿',
+        expected_revision: str | None = None) -> dict:
     """Analyze data OFFLINE, without Excel, and save a retained XLSX working COPY in this workspace. NEVER overwrites sources. Input: file_id (XLSX/XLSM/XLS/CSV/TSV; optional sheet/header_row), OR columns + rows for a new workbook. calculations=[{name:'Profit',expression:'col("Revenue") - col("Cost")'}]; expressions allow + - * / abs() round(x,2), previous calculated columns. filters=[{column,op:eq/ne/gt/ge/lt/le/contains,value}]. group_by lists columns; pivot_column spreads categories across columns; metrics=[{column,op:sum/mean/min/max/count/count_distinct,name}]. missing=error (default) or skip (reports skipped values). Max 100000 rows/2M cells. Supported calculations actually execute with Decimal; formula cells include computed values. Source XLSX same-sheet formulas are recalculated (arithmetic, SUM, COUNT, AVERAGE, MIN, MAX, IF, ABS, ROUND, AND/OR/NOT). Unsupported functions, cross-sheet links and cycles fail explicitly; legacy XLS uses labeled cached values. Original source formulas are retained as text for audit. Pivot is a computed cross-tab, not an interactive Excel PivotTable. Result preview is bounded; inspect saved file for more. Paper includes source rows, calculations, summaries, source hash, provenance. User can export/delete in UI. Cite saved paper and source; use approved Word tools to write conclusions."""
     return await worker('analyze', locals())
 
@@ -101,7 +108,7 @@ async def workspace_excel_info(workspace_id: str) -> dict:
 @mcp.tool(annotations=READONLY)
 async def workspace_excel_read(workspace_id: str, file_id: str, sheet: str = '', cell_range: str = '',
         max_rows: int = 50, max_columns: int = 20, expected_revision: str | None = None) -> dict:
-    """Inspect an XLSX workbook's sheets, tables, native PivotTables and chart counts. Optionally read one bounded A1 cell_range in a sheet with cached values, formulas, Excel errors and continuation. max_rows<=100, max_columns<=50; long text previews are truncated at 500 characters. Reading does not start Excel or recalculate. Use revision as expected_revision when editing. For non-XLSX data, workspace_analyze can create an XLSX working paper first."""
+    """Inspect XLSX/XLSM sheet names, tables, pivots and charts. Optionally read an A1 cell_range with stored values, formulas, errors and continuation. max_rows<=100, max_columns<=50, text previews <=500 chars. No Excel, macros or recalculation. Use revision as expected_revision. For XLSM use import_range into a new XLSX."""
     return await worker('excel_read', locals())
 
 
@@ -111,8 +118,10 @@ async def workspace_excel_edit(workspace_id: str, actions: list[dict], file_id: 
     """Run 1..40 declarative operations in a separate HIDDEN Excel, save a NEW retained XLSX copy, and close Excel. Requires Excel 2010 Standard+. Never changes source files or existing user workbooks. Chain returned file_id for later edits; use workspace_excel_read to inspect first. file_id='' creates a workbook with Sheet1. Batches fail without publishing a partial file. Each range is a finite A1 rectangle, <=100001 rows/200 columns/2M cells.
 
     actions each use op and these fields:
+    import_range: {"op":"import_range","file_id":"<listed ID>","source_sheet":"Sales","source_range":"A1:D100","target_sheet":"Raw"}. Optional target_cell=A1, expected_revision. Copy XLSX/XLSM locally as literal values. Source formulas use possibly stale caches, errors or missing caches fail. Dates become serials. No macros. Repeat for each sheet/file. For XLSM leave top-level file_id empty.
+    verify: sheet,range, e.g. {"op":"verify","sheet":"Summary","range":"A1:F8"}. Return saved values and formulas after recalculation, up to 8 small ranges (20x12 each). To just read or verify an existing workbook use workspace_excel_read, not edit or analyze. Empty/error checks fail the batch.
     add_sheet: name; rename_sheet/copy_sheet: sheet,name; delete_sheet: sheet (copy only, at least one remains).
-    write_range: sheet,cell (default A1),values (rectangular 2D literals; strings never execute).
+    write_range: sheet,cell (default A1),values (rectangular 2D literals; strings never execute). Sheet MUST already exist. Use add_sheet first for each new sheet except Sheet1 and new import_range targets.
     formula: sheet,range,formula (English =SUM/IF/SUMIFS/COUNTIFS/VLOOKUP/INDEX/MATCH etc; relative fill right/down). excel2010 is default. Use compatibility='installed' and dynamic=true only after workspace_excel_info confirms newer functions; output then may require newer Excel. No external or structured references, macros or arbitrary code.
     clear_range: sheet,range. format: sheet,range,number_format,bold,autofit.
     table: sheet,range (header row included),name (ASCII identifier).

@@ -4,6 +4,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const extensions = ['pdf','txt','md','markdown','html','htm','csv','tsv','json','yaml','yml','xml','log','tex','rtf','doc','docx','docm','xls','xlsx','xlsm','ppt','pptx','pptm','odt','ods','odp','epub','png','jpg','jpeg','webp','gif','bmp','tif','tiff'];
+extensions.push('pps','ppsx','ppsm','pot','potx','potm','dot','dotx','dotm','xlt','xltx','xltm','xlsb','ott','ots','otp','jsonl','ndjson','ini','rst','jfif','avif');
+extensions.push('zip','rar','7z','tar','tgz','gz','xz','bz2','zst','heic','heif','jpe','jp2','j2k','ico','ppm','pgm','pbm','tga','apng');
 const id = () => crypto.randomBytes(16).toString('hex');
 function atomic(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -25,6 +27,51 @@ function savePreferences(folder, value) {
   atomic(path.join(folder, 'preferences.json'), { maxFileMB: value.maxFileMB, searchDepth: value.searchDepth });
   return preferences(folder);
 }
+// Only small SQLite operations share a process. File parsers, Office, large
+// spills and publication keep their own timeouts and process isolation.
+// There is one in-flight request. A lost reply is never replayed by the pipe.
+class ResultPipe {
+  constructor(store,workspace) {
+    this.workspace=workspace;
+    const child=this.child=spawn(path.join(store.root,'Python/python.exe'),[path.join(store.root,'bridge/workspace_artifacts.py')],{
+      windowsHide:true,env:{...process.env,PAGEPILOT_WORKSPACES:store.folder,PYTHONIOENCODING:'utf-8'},stdio:['pipe','pipe','ignore']
+    });
+    const failed=()=>this.close(Error('本地缓存进程已退出。请核对已保存的任务进度。'));
+    child.on('error',failed);child.on('close',failed);child.stdin.on('error',failed);child.stdout.on('error',failed);
+    child.stdout.on('data',part=>{
+      const current=this.current;
+      if(!current||part.length+current.bytes>1024*1024)return failed();
+      current.parts.push(part);current.bytes+=part.length;
+      if(!part.includes(10))return;
+      let reply;
+      try{reply=JSON.parse(Buffer.concat(current.parts).toString('utf8'));}
+      catch{return failed();}
+      clearTimeout(this.timer);
+      this.current=null;
+      this.timer=setTimeout(()=>this.close(),6500);
+      this.timer.unref();
+      child.unref();child.stdin.unref?.();child.stdout.unref?.();
+      if(reply.error)current.reject(Error(reply.error));else current.resolve(reply.result);
+    });
+  }
+  request(line){
+    return new Promise((resolve,reject)=>{
+      clearTimeout(this.timer);
+      const c=this.child;
+      c.ref();c.stdout.ref?.();c.stdin.ref?.();
+      this.current={resolve,reject,bytes:0,parts:[]};
+      this.timer=setTimeout(()=>this.close(Error('本地缓存操作超时，未自动重试。')),45000);
+      try{c.stdin.write(line+'\n');}catch(e){this.close(e);}
+    });
+  }
+  close(error){
+    if(this.closed)return;
+    this.closed=true;
+    clearTimeout(this.timer);
+    this.current?.reject(error||Error('本地缓存已关闭。'));this.current=null;
+    if(error)this.child.kill();else this.child.stdin.end();
+  }
+}
 class WorkspaceStore {
   constructor(folder, root) { this.folder = folder; this.root = root; fs.mkdirSync(folder, { recursive: true }); }
   get(session) {
@@ -41,13 +88,86 @@ class WorkspaceStore {
     return data;
   }
   save(data) { atomic(path.join(this.folder, data.id + '.json'), data); }
-  outputCount(data) { const folder = path.join(this.folder, 'results', data.id); return fs.existsSync(folder) && fs.readdirSync(folder).length ? 1 : 0; }
+  task(session, workspaceId, task, spill=false) {
+    // Derive both slots exclusively from the trusted session index. The
+    // recovery slot is authoritative while present, even across a restart.
+    const id = this.get(session).id;
+    if (!/^[a-f0-9]{32}$/.test(id) || (workspaceId !== undefined && workspaceId !== id))
+      throw Error('工作区已变化，不能访问上次任务');
+    const file = path.join(this.folder, '.tasks', id + '.json');
+    const journal=file+'.recovery';
+    if (task === undefined) {
+      let current;
+      try { current=JSON.parse(fs.readFileSync(journal,'utf8')); }
+      catch(error){
+        // A corrupt or locked journal might contain a newer pending write.
+        // Never silently revert to an older snapshot.
+        if(error.code!=='ENOENT')throw error;
+        return read(file,null);
+      }
+      if(current?.workspace!==id||current.session!==session||current.version!==1)
+        throw Error('恢复记录与当前任务不符，无法安全接续。');
+      return current;
+    }
+    if (task === null) {
+      const db = path.join(this.folder, '.tasks', id + '.artifacts.sqlite3');
+      for (const suffix of ['','-journal','-wal','-shm']) fs.rmSync(db+suffix,{force:true});
+      fs.rmSync(file, { force: true });
+      fs.rmSync(journal, { force: true }); return;
+    }
+    if (task.workspace !== id || task.session !== session || task.version !== 1 ||
+        Buffer.byteLength(JSON.stringify(task)) > 8 * 1024 * 1024)
+      throw Error('任务记录无效或超过 8 MB，请先分章写入并清理记录');
+    const inRecovery=spill||fs.existsSync(journal);
+    if(inRecovery){
+      atomic(journal,task);
+      if(spill)return;
+    }
+    try { atomic(file, task); }
+    catch(error){
+      if(inRecovery&&error.syscall==='rename'&&error.dest===file&&['EBUSY','EPERM'].includes(error.code))return;
+      throw error;
+    }
+    // A crash between these operations leaves two identical complete slots.
+    if(inRecovery)fs.rmSync(journal,{force:true});
+  }
+  async checkpoint(session, workspaceId, task) {
+    // On Windows a concurrent scanner/reader may temporarily deny renaming
+    // over the snapshot. Retry only this local, idempotent file replacement.
+    // Never remove the prior checkpoint or repeat the agent/tool operation.
+    const delays = [20, 50, 100, 200, 400, 800, 1250, 2000];
+    for (let i=0; ; i++) {
+      try { return this.task(session, workspaceId, task); }
+      catch (error) {
+        if(i>=3 && error.syscall==='rename' && ['EBUSY','EPERM'].includes(error.code) &&
+           error.dest===path.join(this.folder,'.tasks',workspaceId+'.json'))
+          return this.task(session,workspaceId,task,true);
+        if (i>=delays.length || !['EPERM','EACCES','EBUSY'].includes(error.code)) throw error;
+        await new Promise(resolve=>setTimeout(resolve,delays[i]));
+      }
+    }
+  }
+  workers(count) {
+    const file = path.join(this.folder, 'agent-settings.json');
+    if (count === undefined) return read(file, { count: 3 }).count;
+    if (!Number.isInteger(count) || count < 0 || count > 6) throw Error('并发数须为 0–6 的整数');
+    atomic(file, { count });
+    return count;
+  }
+  outputCount(data) {
+    return ['results','documents'].filter(area=>{
+      const folder=path.join(this.folder,area,data.id);
+      return fs.existsSync(folder) && fs.readdirSync(folder).some(name=>!name.startsWith('.'));
+    }).length;
+  }
   resultPath(session, identifier) {
     const data = this.get(session);
-    if (typeof identifier !== 'string' || !identifier.startsWith('results:')) throw Error('只能管理工作区生成的底稿');
-    const name = Buffer.from(identifier.slice(8), 'base64url').toString('utf8');
-    if (!name || name !== path.basename(name) || /[\\/:]/.test(name) || !name.endsWith('.xlsx')) throw Error('无效底稿');
-    const folder = path.resolve(this.folder, 'results', data.id), target = path.resolve(folder, name);
+    if (typeof identifier !== 'string' || !/^(results|documents):[\w-]+$/.test(identifier)) throw Error('只能管理工作区生成的文件');
+    const [area, encoded] = identifier.split(':');
+    const name = Buffer.from(encoded, 'base64url').toString('utf8');
+    const allowed = area==='results'?['.xlsx']:['.docx','.md','.txt'];
+    if (!name || name !== path.basename(name) || /[\\/:]/.test(name) || name.startsWith('.') || !allowed.includes(path.extname(name))) throw Error('无效的工作区成果');
+    const folder = path.resolve(this.folder, area, data.id), target = path.resolve(folder, name);
     if (path.dirname(target) !== folder || fs.lstatSync(target).isSymbolicLink() || fs.realpathSync.native(folder).toLowerCase() !== folder.toLowerCase()) throw Error('底稿路径发生变化');
     return target;
   }
@@ -112,9 +232,9 @@ class WorkspaceStore {
       } else {
         const [sourceId, encoded = ''] = identifier.split(':');
         let source = data.sources.find(s => s.id === sourceId);
-        if (encoded || sourceId === 'results') {
+        if (encoded || sourceId === 'results' || sourceId === 'documents') {
           let full;
-          if (sourceId === 'results') full = this.resultPath(session, identifier);
+          if (sourceId === 'results' || sourceId === 'documents') full = this.resultPath(session, identifier);
           else {
             if (!source || source.kind !== 'folder') throw Error('无效文件引用');
             const rel = Buffer.from(encoded, 'base64url').toString('utf8');
@@ -185,6 +305,21 @@ class WorkspaceStore {
     return { removed: true };
   }
   worker(operation, args) {
+    if(operation==='artifact' && ['read','append','recall_result'].includes(args.action)){
+      const line=JSON.stringify(args);
+      if(line.length<=250000){
+        const next=(this.cacheQueue||Promise.resolve()).then(()=>{
+          if(this.pipe?.workspace!==args.workspace_id)this.pipe?.close();
+          if(!this.pipe||this.pipe.closed)this.pipe=new ResultPipe(this,args.workspace_id);
+          return this.pipe.request(line);
+        });
+        this.cacheQueue=next.catch(()=>{});
+        return next;
+      }
+    }
+    return this.singleWorker(operation,args);
+  }
+  singleWorker(operation,args){
     return new Promise((resolve, reject) => {
       const child = spawn(path.join(this.root, 'Python/python.exe'), [path.join(this.root, 'bridge/workspace_files.py')], {
         windowsHide: true, env: { ...process.env, PAGEPILOT_WORKSPACES: this.folder, PYTHONIOENCODING: 'utf-8' }, stdio: ['pipe', 'pipe', 'ignore'],
@@ -202,6 +337,12 @@ class WorkspaceStore {
   async summary(session, directory_id = '', cursor = 0) {
     const data = this.get(session);
     const result = await this.worker('list', { workspace_id: data.id, directory_id, cursor, limit: 40 });
+    // A virtual reference can be removed without deleting the managed file.
+    // Derive its display badge from the managed directory, never the filename.
+    const papers = ['results','documents'].map(a=>path.resolve(this.folder, a, data.id).toLowerCase());
+    const aliases = new Set(data.sources.filter(s => s.kind === 'file' &&
+      papers.includes(path.dirname(path.resolve(s.path)).toLowerCase())).map(s => s.id + ':'));
+    for (const entry of result.entries) if (aliases.has(entry.id)) entry.paperReference = true;
     return { ...result, collections: data.collections, sourceCount: data.sources.length + this.outputCount(data) };
   }
 }
@@ -211,24 +352,45 @@ function install({ ipcMain, dialog, primary, folder, root }) {
     const win = primary();
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || !event.senderFrame.url.startsWith('file:')) throw Error('Invalid sender');
     const session = args.session;
+    if (action === 'workers') return store.workers(args.count);
+    if (action === 'task') return store.task(session);
+    if (action === 'artifact') {
+      const id=store.get(session).id;
+      if (id!==args.workspace_id || !/^[a-f0-9]{32}$/.test(id)) throw Error('工作区已变化，不能访问中间成果。');
+      return store.worker('artifact',{...args.request,workspace_id:id});
+    }
+    if (action === 'verifyTask') {
+      const task = store.task(session, args.workspace_id);
+      if (!task) throw Error('没有可恢复的任务');
+      const sources = task.sources.filter(s => s.evidence.length || s.used).map(s => ({ id:s.id, revision:s.revision, label:s.name }));
+      for (const d of task.outputs || []) sources.push({id:d.file_id,revision:d.revision,label:d.name});
+      for (const c of task.cells) sources.push({ id:c.file_id, revision:c.revision, label:c.sheet });
+      for(const job of task.jobs||[])for(const f of job.sources||[])sources.push({id:f.id,revision:f.revision,label:f.name||f.ref});
+      const unique=[...new Map(sources.map(s=>[JSON.stringify([s.id,s.revision]),s])).values()];
+      return unique.length ? store.worker('verify_task', { workspace_id:task.workspace, sources:unique }) : [];
+    }
+    if (action === 'checkpoint') return store.checkpoint(session, args.workspace_id, args.task);
+    if (action === 'clearTask') return store.task(session, args.workspace_id, null);
     if (action === 'preferences') return args.value ? savePreferences(folder, args.value) : preferences(folder);
     if (action === 'adopt') { store.adopt(args.from, session, args.workspace_id); return {}; }
     if (action === 'summary') return store.summary(session, args.directory_id, args.cursor);
     if (action === 'context') { const data = store.get(session); return { workspace_id: data.id, sourceCount: data.sources.length + store.outputCount(data) }; }
     if (action === 'export') {
       const source = store.resultPath(session, args.id);
-      const selected = await dialog.showSaveDialog(win, { title: '导出分析底稿', defaultPath: path.basename(source), filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }] });
+      const extension=path.extname(source).slice(1);
+      const selected = await dialog.showSaveDialog(win, { title: extension==='xlsx'?'导出分析底稿':'导出文稿', defaultPath: path.basename(source), filters: [{ name: ({xlsx:'Excel 工作簿',docx:'Word 文档',txt:'文本文件',md:'Markdown'})[extension], extensions: [extension] }] });
       if (selected.canceled) return { cancelled: true };
       await fs.promises.copyFile(source, selected.filePath);
       return { exported: true };
     }
     if (action === 'delete') {
       const target = store.resultPath(session, args.id);
-      const answer = await dialog.showMessageBox(win, { type: 'question', title: '删除分析底稿', message: `删除“${path.basename(target)}”？`, detail: '原始参考文件不会删除。需要留存时，可先导出底稿。', buttons: ['保留', '删除底稿'], defaultId: 0, cancelId: 0, noLink: true });
+      const label=args.id.startsWith('results:')?'底稿':'文稿';
+      const answer = await dialog.showMessageBox(win, { type: 'question', title: '删除'+label, message: `删除“${path.basename(target)}”？`, detail: '原始参考文件不会删除。需要留存时，可先导出。', buttons: ['保留', '删除'+label], defaultId: 0, cancelId: 0, noLink: true });
       if (answer.response !== 1) return { cancelled: true };
       const checked = store.resultPath(session, args.id);
       await fs.promises.unlink(checked);
-      return { deleted: true };
+      return { deleted: true,empty:!fs.readdirSync(path.dirname(checked)).some(n=>!n.startsWith('.')) };
     }
     if (action === 'remove') return store.remove(session, args.id);
     if (action === 'collection') {

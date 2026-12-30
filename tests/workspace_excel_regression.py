@@ -169,5 +169,61 @@ class ExcelRegression(unittest.TestCase):
         with self.assertRaises(ValueError): engine.validate_formula("='C:/outside.xlsx'!A1")
 
 
+    def test_09_multisheet_macro_container_to_verified_report(self):
+        sys.path.insert(0, str(ROOT/'tests'))
+        from agent_fixtures import inputs
+        data = inputs(self.folder/'mixed')
+        wid = uuid.uuid4().hex
+        sid = uuid.uuid4().hex
+        (self.folder/(wid+'.json')).write_text(json.dumps(dict(id=wid,sources=[
+            dict(id=sid,kind='file',path=str(data/'sales.xlsm'))])),encoding='utf-8')
+        fid = sid+':'
+        original = (data/'sales.xlsm').read_bytes()
+        report = engine.read(wid, fid, 'Formulas', 'A1:A3')
+        self.assertEqual(report['values'][-1], [220])
+        self.assertEqual(len(report['sheets']), 2)
+        transfer = dict(op='import_range',file_id=fid,expected_revision=report['revision'])
+        actions = [
+            dict(op='rename_sheet',sheet='Sheet1',name='Summary'),
+            dict(**transfer,source_sheet='Revenue',source_range='A1:D5',target_sheet='Raw'),
+            dict(**transfer,source_sheet='Formulas',source_range='A1:A3',target_sheet='Control'),
+            dict(op='write_range',sheet='Summary',values=[['Region','Profit','Check'],['East',None,None],['West',None,None]]),
+            dict(op='formula',sheet='Summary',range='B2:B3',formula='=IFERROR(SUMIFS(Raw!$C$2:$C$5,Raw!$A$2:$A$5,A2)-SUMIFS(Raw!$D$2:$D$5,Raw!$A$2:$A$5,A2),0)'),
+            dict(op='formula',sheet='Summary',range='B4',formula='=SUMPRODUCT(Raw!C2:C5-Raw!D2:D5)'),
+            dict(op='formula',sheet='Summary',range='C2',formula='=INDEX(Control!A1:A3,MATCH(MAX(Control!A1:A3),Control!A1:A3,0))'),
+            dict(op='verify',sheet='Summary',range='B2:C4'),
+        ]
+        saved = engine.edit(wid, actions)
+        self.assertEqual(saved['verified'][0]['values'], [[90,220],[75,None],[165,None]])
+        self.assertEqual(saved['actions'][2]['formula_cache_count'], 1)
+        self.assertEqual(engine.read(wid,saved['file_id'],'Control','A1:A3')['formulas'], [])
+        self.assertEqual((data/'sales.xlsm').read_bytes(), original)
+        with self.assertRaisesRegex(ValueError, '已变化'):
+            engine.edit(wid, [dict(actions[1],expected_revision='old')])
+        with self.assertRaisesRegex(ValueError, '核对区域为空'):
+            engine.edit(wid, [dict(op='verify',sheet='Sheet1',range='A1')])
+        self.assertEqual(len(list((self.folder/'results'/wid).glob('*.xlsx'))),1)
+
+
+    def test_10_binary_workbook(self):
+        path = self.folder/'two-sheets.xlsb'
+        with engine.application() as excel:
+            book = excel.Workbooks.Add(-4167)
+            try:
+                data = book.Worksheets(1)
+                data.Name = 'Raw'
+                data.Range('A1').Value2 = 21
+                summary = book.Worksheets.Add()
+                summary.Name = 'Summary'
+                summary.Range('C3').Formula = '=Raw!A1*2'
+                excel.CalculateFull()
+                book.SaveAs(str(path), 50)
+            finally:
+                book.Close(False)
+        rows = list(files.units(path))
+        self.assertTrue(any('Raw' in loc and 'A1=21' in values for loc, values in rows))
+        self.assertTrue(any('Summary' in loc and 'C3=42' in values for loc, values in rows))
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

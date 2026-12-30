@@ -136,7 +136,9 @@ namespace PagePilot {
    string action=Convert.ToString(req["action"]);
    if(action=="settings_ready"){settingsHandle=new IntPtr(Convert.ToInt64(req["handle"]));SettingsReadyMs=settingsStartup?.Elapsed.TotalMilliseconds??-1;Log("PERF settings.ready ms="+SettingsReadyMs.ToString("F3",System.Globalization.CultureInfo.InvariantCulture));return new{ready=true};}
    if(action=="metric"){string stage=Convert.ToString(req["stage"]);if(!new[]{"window_created","window_visible","input_ready","mcp_ready"}.Contains(stage))throw new Exception("无效计时阶段");double elapsed=assistantStartup?.Elapsed.TotalMilliseconds??-1;AssistantMetrics[stage]=elapsed;Log("PERF assistant."+stage+" ms="+elapsed.ToString("F3",System.Globalization.CultureInfo.InvariantCulture));return new{recorded=true};}
-   if(action=="context")return Context(req.ContainsKey("start")?Convert.ToInt32(req["start"]):1,req.ContainsKey("count")?Convert.ToInt32(req["count"]):10000);
+   if(action=="context")return ReadContext(req.ContainsKey("start")?Convert.ToInt32(req["start"]):1,
+     req.ContainsKey("count")?Convert.ToInt32(req["count"]):80,req.ContainsKey("offset")?Convert.ToInt32(req["offset"]):0,
+     req.ContainsKey("max_chars")?Convert.ToInt32(req["max_chars"]):12000,req.ContainsKey("expected_revision")?Convert.ToString(req["expected_revision"]):"");
    if(action=="fingerprint")return Fingerprint();
    if(action=="identity")return Identity();
    if(action=="binding")return App.Documents.Count==0?new{document=(object)null}:new{document=(object)new{path=(string)App.ActiveDocument.FullName}};
@@ -192,12 +194,37 @@ namespace PagePilot {
    string hash=ObjectTools.Hash(d);
    return new{document=new{path=(string)d.FullName,id=fingerprintId,hash,window=WordWindows.Handle(App.ActiveWindow).ToInt64(),selection=new{start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
   }
-  internal object Context(int start=1,int count=10000){
+  internal object Context(int start=1,int count=10000)=>ReadContext(start,count,0,int.MaxValue,"");
+  internal object ReadContext(int start,int count,int offset,int maxChars,string expectedRevision){
    if(App.Documents.Count==0)return new{document=(object)null};
    dynamic d=App.ActiveDocument;var paragraphs=new List<object>();
-   if(start<1||count<1||count>10000)throw new Exception("start 必须大于 0，count 必须为 1–10000");
-   int i=0;foreach(dynamic p in d.Paragraphs){i++;if(i<start)continue;if(i>=start+count)break;dynamic r=p.Range;paragraphs.Add(new{index=i,start=(int)r.Start,end=(int)r.End,text=(string)r.Text,level=(int)p.OutlineLevel});}
-   return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,paragraphs,selection=new{start=(int)App.Selection.Start,end=(int)App.Selection.End},totalParagraphs=(int)d.Paragraphs.Count,nextStart=start+paragraphs.Count,truncated=start+paragraphs.Count<=(int)d.Paragraphs.Count}};
+   if(start<1||count<1||count>10000||offset<0||maxChars<128||(maxChars>60000&&maxChars!=int.MaxValue))
+     throw new Exception("start 从 1 开始，count 为 1–10000，offset 从 0 开始，max_chars 为 128–60000。");
+   if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
+   dynamic contents=d.Paragraphs;int total=(int)contents.Count;
+   // A text cursor uses the current live document identity and main story.
+   // Object handles still require the separate full structure fingerprint.
+   string revision;
+   using(var sha=SHA256.Create())revision=BitConverter.ToString(sha.ComputeHash(Encoding.Unicode.GetBytes(
+      fingerprintId+"\n"+total+"\n"+(string)d.Content.Text))).Replace("-","").Substring(0,24);
+   if(!string.IsNullOrEmpty(expectedRevision)&&!string.Equals(expectedRevision,revision,StringComparison.Ordinal))
+     throw new Exception("Word 正文版本已变化。请重新读取第一页并核对已完成内容，不能接续旧游标。");
+   if(start>total+1||(start>total&&offset!=0))throw new Exception("段落游标超出正文范围。");
+   int i=start,remaining=maxChars;
+   while(i<=total&&paragraphs.Count<count&&remaining>0){
+     dynamic p=contents[i],r=p.Range;string text=(string)r.Text??"";
+     if(offset>text.Length||(offset<text.Length&&char.IsLowSurrogate(text[offset])))throw new Exception("段内游标不匹配，请使用返回的 nextOffset。");
+     int take=Math.Min(remaining,text.Length-offset);
+     if(take>0&&offset+take<text.Length&&char.IsHighSurrogate(text[offset+take-1]))take--;
+     if(take==0&&offset<text.Length)break;
+     int next=offset+take;
+     paragraphs.Add(new{index=i,start=(int)r.Start,end=(int)r.End,text=text.Substring(offset,take),level=(int)p.OutlineLevel,
+       textOffset=offset,textLength=text.Length,partial=offset>0||next<text.Length});
+     remaining-=take;
+     if(next<text.Length){offset=next;break;}
+     i++;offset=0;
+   }
+   return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,revision,paragraphs,selection=new{start=(int)App.Selection.Start,end=(int)App.Selection.End},totalParagraphs=total,nextStart=i,nextOffset=offset,truncated=i<=total}};
   }
   internal object Identity(){
    if(App.Documents.Count==0)return new{document=(object)null};

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>PagePilot · 双模型长任务实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f5;color:#172e37;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;--muted:#566e78;--line:#dce4e6;--ink:#116755}
+main{margin:auto;max-width:1170px;padding:32px 32px 56px}header,.row,.end,nav,.select{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.row,.end{justify-content:space-between}
+header{font-size:12px;letter-spacing:.8px;font-weight:600;color:var(--ink);border-bottom:1px solid #ccd9d8;padding-bottom:14px}header span{color:var(--muted);font-weight:400}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,4.2vw,33px);line-height:1.35;letter-spacing:-.8px;margin:26px 0 8px}h2{font-size:17px}h3{font-size:14px}
+p,small,.muted{color:var(--muted)}small{font-size:12px}button,select{background:white;color:inherit;border-radius:9px;border:1px solid #cbd7dc;padding:8px 14px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#134f46;border-color:#134f46;color:white}button:hover{border-color:var(--ink)}nav{gap:7px;margin:19px 0 12px}
+section,.card{border-radius:16px;background:white;border:1px solid var(--line);padding:20px;min-width:0}section{margin-top:14px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:14px}i.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);margin-right:9px}
+.tag{padding:3px 9px;border-radius:7px;color:#1c7058;background:#e7f4ee;font-size:12px}.measures{display:grid;grid-template-columns:1fr 1fr 1fr;margin:17px 0 14px;gap:9px}
+strong{display:block;font-size:clamp(17px,2.2vw,25px);line-height:1.35;font-weight:620;letter-spacing:-.4px}
+.track{height:8px;display:flex;overflow:hidden;background:#eceff1;border-radius:12px;margin-bottom:12px}.track i{display:block;background:var(--c)}.track i+i{background:#e6b675}.track i+i+i{background:#9eacbc}
+.card footer{display:flex;gap:15px;flex-wrap:wrap;margin-top:12px;padding-top:11px;border-top:1px solid var(--line);font-size:13px}
+a{color:var(--ink);text-decoration-thickness:1px;text-underline-offset:4px}a:hover{color:#0a4238}
+#insight{padding:12px 16px;border-radius:10px;background:#e2eeeb;color:#214e48;margin-top:14px;font-size:13px}
+#chart{width:100%;height:152px;display:block;margin:9px 0 0;touch-action:pan-y;cursor:crosshair}
+#slide{width:100%;accent-color:var(--ink);height:13px;margin:0}
+#info{min-height:22px;color:#264453;margin-top:6px;font-size:13px}select{font-size:13px;padding:6px 8px}.select{gap:6px}label{font-size:12px;color:var(--muted)}
+.scroll{overflow-x:auto;margin-top:9px}table{border-spacing:0;width:100%;white-space:nowrap;font-size:13px}td,th{text-align:right;padding:8px 10px;border-bottom:1px solid #e7ecef}td:first-child,th:first-child{text-align:left;padding-left:0}th{font-weight:500;color:var(--muted)}
+tr.b{font-weight:600;background:#f1f6f7}tr.b td:first-child{padding-left:7px}details{margin-top:18px;color:var(--muted);font-size:13px}summary{cursor:pointer;font-weight:600;color:#344d57}details p{margin-top:9px}.end{margin-top:20px;font-size:13px}
+@media(max-width:800px){.cards{grid-template-columns:1fr}main{padding:18px 14px 30px}section,.card{padding:15px}.row{gap:7px}nav button{font-size:13px;padding:7px 10px}select{max-width:100%}}
+@media(max-width:430px){.measures{grid-template-columns:1fr 1.28fr 1fr;gap:3px}section,.card{padding:12px}main{padding:14px 9px 28px}strong{font-size:16px}h2{font-size:15px}header{font-size:11px}nav{gap:5px}nav button{padding:6px 8px;font-size:12px}.card footer{gap:11px}}
+</style>
+<main>
+<header>PAGEPILOT　/　0.5.3 <span>2026.12.30　·　实测 06 组</span></header>
+<h1>两种模型如何处理长任务</h1>
+<p id="note"></p>
+<nav aria-label="选择任务"><button data-key="packed">324 文件 · 分组</button><button data-key="compare">324 文件 · 逐份</button><button data-key="long">257 文件 · 逐步</button></nav>
+<div class="cards" id="cards"></div>
+<p id="insight"></p>
+<section>
+<div class="row"><h2>每次请求的上下文</h2><div class="select">
+<select id="model" aria-label="选择模型"><option>deepseek-flash</option><option>qwen3.8-flash</option></select>
+<select id="role" aria-label="选择执行角色"><option value="main">主模型</option><option value="worker">子任务</option><option value="summary">摘要</option><option value="all">全部请求</option></select></div></div>
+<small>实线为输入 token，绿色填充为缓存命中，灰色虚线为本次规划窗口。拖动滑块逐条核对。</small>
+<svg id="chart" aria-label="按完成顺序查看用量"></svg>
+<input id="slide" aria-label="请求序号" type="range" min="1" value="1">
+<div id="info" aria-live="polite"></div>
+</section>
+<section><div class="row"><h2>角色用量明细</h2><small>命中率按输入 token 加权</small></div>
+<div class="scroll"><table><thead><tr><th>模型 / 角色</th><th>请求</th><th>输入</th><th>命中</th><th>未命中</th><th>输出</th><th>总量</th><th>命中率</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<details open><summary>验收条件与解读限制</summary>
+<p>复杂任务使用同一组合成材料，包含 320 份带干扰值的运单、一份双表 XLSM、一份含放映稿和 Word 的 ZIP、旧版文本和新版文字 PDF。两种模型均通过真实 Chatbox 调用 Word 与 Excel，运行中追加条件。独立校验了顺序、2,048 条数据、40 条修正、四站合计、作废和暂缓数量、报告关键值及全部原件哈希。两边都没有发送图片。</p>
+<p>逐份与分组是前后两个版本各一次运行，工具和提示有变化。分组由模型按需选用，仅适合可逐条核对原文标记的短文本。逐步组使用直接 API、无思考、固定 257 次分页读取，检验两次接续与九次折叠。不同任务的时间不能直接横比。</p>
+<p>耗时为启动请求到最终回复，不含准备和独立验收。输入包括缓存命中部分。输出按各家接口回报计量。每条件仅一次，缓存预热、网络和模型决策会影响结果。总 token 不等于账单。</p>
+</details>
+<div class="end"><a href="summary.json" download>导出逐请求 JSON</a><span>界面示例　<a href="布局示例-320.png">320</a>　<a href="布局示例-480.png">480</a>　<a href="布局示例-900.png">900</a></span></div>
+</main>
+<script>
+const data=__MEASUREMENTS__;
+const $=id=>document.getElementById(id),f=n=>n.toLocaleString('en-US'),rate=x=>x==null?'—':x.toFixed(2)+'%';
+const names={main:'主模型',worker:'子任务',summary:'摘要',all:'总计'},colors=['#18796b','#526eb2'];
+let group,series;
+function select(key){
+ group=data[key];
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===key)));
+ $('note').textContent=key==='long'?'逐页读取、校对顺序，连续跨过 120 和 240 步。':'提取 320 份单据，核对两版规则，在 Excel 计算费用并交付两份 Word。';
+ $('cards').innerHTML=group.map((m,i)=>{
+ const u=m.usage.all;
+ const links=m.links?'<footer>'+Object.entries({report:'Word 报告',paper:'Excel 底稿',appendix:'320 条清单'}).map(([k,label])=>'<a href="'+encodeURI(m.links[k])+'">'+label+' ↗</a>').join('')+'</footer>':'';
+ return '<article class="card" style="--c:'+colors[i]+'"><div class="row"><h2><i class="dot"></i>'+m.model+'</h2><span class="tag">验收通过</span></div><div class="measures">'+
+ [['耗时 / 秒',(m.elapsedMs/1000).toFixed(1)],['总 token',f(u.total)],['命中率',rate(u.hitPct)]].map(([k,v])=>'<div><small>'+k+'</small><strong>'+v+'</strong></div>').join('')+'</div>'+
+ '<div class="track" title="命中输入、未命中输入、输出">'+[u.cached,u.missed,u.output].map(n=>'<i style="width:'+n/u.total*100+'%"></i>').join('')+'</div>'+
+ '<small>命中 '+f(u.cached)+'　未命中 '+f(u.missed)+'　输出 '+f(u.output)+'</small><p>'+m.steps+' 主步骤 · '+m.usage.worker.calls+' 子请求 · '+m.compactions+' 次折叠'+(m.formulas?' · '+m.formulas+' 个公式':' · '+m.handoffs.steps+' 次接续')+'</p>'+links+'</article>';
+ }).join('');
+ $('insight').textContent={long:'两边均按序读取 257 个文件，每边 257 次相邻请求中有 248 次保持前缀。其余 9 次与折叠次数一致。',compare:'逐份提取的子请求均未命中缓存。两边主模型的命中率分别为 91.15% 和 85.18%，全程命中率由短请求拉低。',packed:'分组后两边都用 54 次子请求完成 320 份提取，逐项校验全部通过。DeepSeek 更快，Qwen 总 token 更少。'}[key];
+ $('rows').innerHTML=group.map(m=>Object.entries(m.usage).map(([k,u])=>'<tr class="'+(k==='all'?'b':'')+'"><td>'+m.model.split('-')[0]+' / '+names[k]+'</td>'+['calls','input','cached','missed','output','total'].map(v=>'<td>'+f(u[v])+'</td>').join('')+'<td>'+rate(u.hitPct)+'</td></tr>').join('')).join('');
+ $('role').value='main';draw();
+}
+function draw(){
+ const m=group[$('model').selectedIndex],role=$('role'),svg=$('chart');
+ for(const o of role.options)o.disabled=!m.usage[o.value].calls;
+ if(role.selectedOptions[0].disabled)role.value='main';
+ series=m.samples.filter(s=>role.value==='all'||s.kind===role.value);
+ const n=series.length,w=Math.max(svg.clientWidth,100),pad=46,x=i=>pad+(w-pad-4)*i/Math.max(1,n-1),y=t=>140-123*t/m.window;
+ const points=k=>series.map((s,i)=>x(i)+','+y(s[k])).join(' ');
+ svg.setAttribute('viewBox','0 0 '+w+' 152');
+ svg.innerHTML=[1,.5,0].map(a=>'<path d="M'+pad+' '+y(a*m.window)+'H'+w+'" stroke="#cbd6d9" stroke-dasharray="4 4"/><text x="1" y="'+(4+y(a*m.window))+'" fill="#64787f" font-size="11">'+f(a*m.window)+'</text>').join('')+
+ '<polygon points="'+pad+',140 '+points('cached')+' '+x(n-1)+',140" fill="#b1ded2"/><polyline points="'+points('input')+'" fill="none" stroke="'+colors[$('model').selectedIndex]+'" stroke-width="1.8"/><line id="cursor" y1="12" y2="141" stroke="#536971"/><circle id="point" r="4.5" fill="#193640" stroke="white" stroke-width="1.5"/>';
+ const slide=$('slide');slide.max=n;slide.value=Math.ceil(n*.66);
+ slide.oninput=()=>{
+   const i=Number(slide.value)-1,s=series[i];
+   $('point').setAttribute('cx',x(i));$('point').setAttribute('cy',y(s.input));
+   for(const k of ['x1','x2'])$('cursor').setAttribute(k,x(i));
+   $('info').textContent=names[s.kind]+'　'+(i+1)+' / '+n+'　累计 '+(s.ms/1000).toFixed(1)+' 秒　输入 '+f(s.input)+'　命中 '+f(s.cached)+'　输出 '+f(s.output)+'　规划窗口占用 '+((s.input+s.output)/m.window*100).toFixed(1)+'%';
+ };
+ svg.onpointerdown=e=>{slide.value=1+Math.round((e.clientX-svg.getBoundingClientRect().left-pad)/(w-pad-4)*(n-1));slide.oninput()};
+ slide.oninput();
+}
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>select(b.dataset.key);
+$('role').onchange=$('model').onchange=draw;window.addEventListener('resize',draw);select('packed');
+</script></html>

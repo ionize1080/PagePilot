@@ -27,10 +27,17 @@ namespace PagePilot.Deployment {
      layout.Controls.Add(new Label{Text=desc,AutoSize=true,ForeColor=muted,MaximumSize=new Size(px(650),0),Margin=new Padding(0,0,0,px(24))});
      return layout;
     };
-    Func<string,bool,Button> button=(text,primary)=>new Button{Text=text,AutoSize=true,MinimumSize=new Size(px(100),px(38)),FlatStyle=FlatStyle.Flat,BackColor=primary?green:Color.White,ForeColor=primary?Color.White:ink,Padding=new Padding(px(12),px(5),px(12),px(5)),Margin=new Padding(0,0,px(10),px(10)),Cursor=Cursors.Hand,AccessibleName=text};
+    Func<string,bool,Button> button=(text,primary)=>{
+     var b=new Button{Text=text,AutoSize=true,MinimumSize=new Size(px(100),px(38)),FlatStyle=FlatStyle.Flat,BackColor=primary?green:Color.White,ForeColor=primary?Color.White:ink,Padding=new Padding(px(12),px(5),px(12),px(5)),Margin=new Padding(0,0,px(10),px(10)),Cursor=Cursors.Hand,AccessibleName=text};
+     b.FlatAppearance.BorderSize=primary?0:Math.Max(1,px(1));
+     b.FlatAppearance.BorderColor=Color.FromArgb(197,211,205);
+     b.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(14,91,76):Color.FromArgb(232,243,238);
+     b.FlatAppearance.MouseDownBackColor=primary?Color.FromArgb(10,73,61):Color.FromArgb(212,232,224);
+     return b;
+    };
     Func<FlowLayoutPanel> row=()=>new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=new Padding(0)};
     Action<TableLayoutPanel,string> section=(layout,title)=>layout.Controls.Add(new Label{Text=title,AutoSize=true,Font=new Font(form.Font.FontFamily,11,FontStyle.Bold),Margin=new Padding(0,px(14),0,px(10))});
-    var deploy=page("让 Word 准备就绪","选择注册范围。管理员 Word 请使用整台电脑范围；程序仍直接从解压目录运行。");
+    var deploy=page("部署与验证","选择注册范围。以管理员身份运行 Word 时，请选择整台电脑。程序直接从解压目录运行。");
     var location=new Label{AutoSize=true,MaximumSize=new Size(px(640),0),Margin=new Padding(0,0,0,px(12)),ForeColor=muted};deploy.Controls.Add(location);
     var account=new Label{AutoSize=true,MaximumSize=new Size(px(640),0),Margin=new Padding(0,0,0,px(18))};deploy.Controls.Add(account);
     var summary=new Label{Text="正在检查…",AutoSize=true,MaximumSize=new Size(px(640),0),BackColor=Color.FromArgb(238,247,243),Padding=new Padding(px(14)),Margin=new Padding(0,0,0,px(20))};deploy.Controls.Add(summary);
@@ -58,7 +65,7 @@ namespace PagePilot.Deployment {
     var configNote=new Label{Text="目录变更前请关闭 Word。部署回退记录固定保留在默认本地目录，避免更换配置后找不到回退点。",AutoSize=true,MaximumSize=new Size(px(640),0),ForeColor=muted,Margin=new Padding(0,px(8),0,0)};storage.Controls.Add(configNote);
     var diagnostic=page("检查加载情况","注册、Word 连接、功能区加载分别检查。诊断包不包含模型密钥、会话记录或文档副本。");
     var diagActions=row();var refresh=button("完整诊断",true);var openLogs=button("打开日志文件夹",false);var export=button("导出诊断包",false);diagActions.Controls.AddRange(new Control[]{refresh,openLogs,export});diagnostic.Controls.Add(diagActions);
-    var report=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,WordWrap=false,Dock=DockStyle.Top,Height=px(360),BackColor=Color.FromArgb(248,250,249),BorderStyle=BorderStyle.FixedSingle,Font=new Font("Microsoft YaHei UI",9),AccessibleName="部署诊断详情",Margin=new Padding(0,px(12),0,0)};diagnostic.Controls.Add(report);
+    var report=new TextBox{Text="点击“完整诊断”可检查 Word、加载项注册和运行环境。结果会显示在这里。",Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,WordWrap=true,Dock=DockStyle.Top,Height=px(360),BackColor=Color.FromArgb(248,250,249),BorderStyle=BorderStyle.None,Font=new Font("Microsoft YaHei UI",9),AccessibleName="部署诊断详情",Margin=new Padding(0,px(12),0,0)};diagnostic.Controls.Add(report);
     var navs=new System.Collections.Generic.List<Button>();
     Action<TableLayoutPanel,string> nav=(layout,title)=>{var b=button(title,false);b.BackColor=rail.BackColor;b.Width=px(136);b.AutoSize=false;b.FlatAppearance.BorderSize=0;b.TextAlign=ContentAlignment.MiddleLeft;b.Click+=(s,e)=>{foreach(Control p in pages.Controls)p.Visible=p==layout.Parent;layout.Parent.BringToFront();foreach(var n in navs){n.BackColor=rail.BackColor;n.ForeColor=ink;}b.BackColor=Color.FromArgb(218,235,226);b.ForeColor=green;Event("ui.page",title);};navs.Add(b);rail.Controls.Add(b);};
     nav(deploy,"部署与验证");nav(storage,"存储与日志");nav(diagnostic,"诊断详情");

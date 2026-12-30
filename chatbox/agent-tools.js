@@ -1,0 +1,538 @@
+// Tool registry for one chat run. The original MCP executors, including their
+// approval and backup checks, remain the only way to change a Word document.
+const pagepilotAgentTools = (() => {
+  const { clip, encode } = pagepilotContextBudget;
+  const { payload, register, card, create } = pagepilotResearch;
+  const word = 'mcp__pagepilot_word__', files = 'mcp__pagepilot_workspace__';
+  const label = name => name.split('__').at(-1);
+  // Some compatible providers attach an MCP namespace to a local call.
+  // The SDK will validate the unchanged arguments against the actual tool.
+  // No edits, publications, jobs, or remote tools are eligible for repair.
+  async function repair({toolCall,tools}){
+    const original=toolCall.toolName;
+    if(typeof original!=='string'||tools[original])return null;
+    if(reads.has(original)){
+      const target=(original.startsWith('workspace_')?files:word)+original;
+      if(Object.hasOwn(tools,target))return {...toolCall,toolName:target};
+    }
+    if(!/^mcp__pagepilot_(?:workspace|word)__agent_(?:memory|note|tools)$/.test(original))return null;
+    const toolName=label(original);
+    if(tools[original]||!Object.hasOwn(tools,toolName))return null;
+    return {...toolCall,toolName};
+  }
+  // Parameter order can change across retries. Keep array order for actions.
+  const fingerprint = data => JSON.stringify(data, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v);
+  const reads = new Set([...pagepilotReadOnly,'workspace_list','workspace_find','workspace_read','workspace_read_batch','workspace_outline',
+    'workspace_search','workspace_view','workspace_excel_read','workspace_excel_info']);
+  const core = ['workspace_list','workspace_find','pagepilot_capabilities','pagepilot_context','workspace_read',
+    'workspace_read_batch','workspace_search','workspace_view','pagepilot_view','workspace_outline','workspace_excel_info',
+    'workspace_excel_read','pagepilot_objects','pagepilot_object_edit','workspace_excel_edit','workspace_analyze',
+    'pagepilot_read_embedded','pagepilot_set_navigation','word_live_insert_paragraphs','word_live_get_text'];
+  function condense(value, name) {
+    if (name !== 'pagepilot_capabilities' || !Array.isArray(value?.tools)) return value;
+    const groups = [];
+    for (const t of value.tools) {
+      let group = groups.find(g => g.status === t.status && g.guidance === t.guidance);
+      if (!group) groups.push(group = { status: t.status, guidance: t.guidance, names: [] });
+      group.names.push(t.name);
+    }
+    return { ...value, tools: groups, hint: 'Call agent_tools to enable any missing tool by name.' };
+  }
+  function registry(run, tools, z) {
+    const { state, budget, save, signal, generate, count, update, hasVision } = run;
+    const requested = new Set(), observed=new Map(),rejected=new Map();
+    // Exact, versioned parser failures only. Do not memoize locks, permission
+    // decisions, I/O faults, searches with different arguments, or any write.
+    function fileFailure(source,name,error){
+      if(!source||pagepilotRecovery.classify(error)!=='format')return;
+      const item=source.parseFailure||={attempts:0,methods:[],revision:source.revision};
+      item.attempts++;
+      if(!item.methods.includes(name))item.methods.push(name);
+      item.message=clip(pagepilotRecovery.clean(error),125);
+      if(source.status==='unread'){source.status='blocked';source.error=item.message;}
+    }
+    function recordRead(name,args){
+      if(!reads.has(name))return;
+      const key=fingerprint([name,args]);
+      const n=(observed.get(key)||0)+1;
+      observed.set(key,n);
+      if(observed.size>256)observed.delete(observed.keys().next().value);
+      if(n>=2){
+        const item=state.sources.find(f=>f.id===args.file_id);
+        state.duplicateRead={step:state.steps+1,tool:name,source:item?.ref||args.sheet||args.key,count:n};
+      }
+    }
+    const originals = Object.keys(tools).sort();
+    let queue = Promise.resolve();
+    function serial(fn) {
+      const next = queue.then(fn);
+      queue = next.catch(() => {});
+      return next;
+    }
+    // Shared by direct calls and isolated workers. Only replay reads from
+    // our own inventory. Preserve the binding and check it before each try.
+    function readOnly(name, work) {
+      if(!reads.has(name))return work();
+      return run.recovery.safe(name,async()=>{
+        if(!name.startsWith('workspace_')&&run.doc){
+          const doc=await run.identity();
+          if(!doc||doc.id!==run.doc.id||doc.path!==run.doc.path)
+            throw Error('当前 Word 文档已切换，请在目标文档重新发送。');
+        }
+        const value=await work();
+        if(value?.isError)payload(value);
+        return value;
+      });
+    }
+    async function invoke(name, args, options) {
+      signal.throwIfAborted();
+      const tool = tools[(name.startsWith('workspace_') ? files : word) + name];
+      if (!tool?.execute) throw Error('未连接工具 ' + name);
+      return readOnly(name,()=>tool.execute(args, options || { toolCallId: crypto.randomUUID(), messages: [], abortSignal: signal }));
+    }
+    // A single admission gate for the shared research + jobs pool. Drain all
+    // outstanding segment commits before checking the next group of 96.
+    const inFlight = new Set();
+    let requests=0, gate;
+    async function slot(work) {
+      signal.throwIfAborted();
+      if (run.fatal) throw run.fatal;
+      if (requests >= 96) {
+        gate ||= Promise.allSettled([...inFlight]).then(()=>run.handoff('readers')).then(()=>{
+          requests=0; gate=null;
+        });
+        await gate;
+        signal.throwIfAborted();
+      }
+      requests++;
+      state.workerCalls++;
+      const item=Promise.resolve().then(work);
+      inFlight.add(item);
+      try { return await item; } finally { inFlight.delete(item); }
+    }
+    const shared = {invoke, pool:pagepilotResearch.readers(Math.max(1,count)),
+      slot, readBatch:!!tools[files+'workspace_read_batch']?.execute,
+      maxChars: Math.max(512, Math.min(9000, Math.floor(budget.window * .36))) };
+    const research = count ? create({ state, count, signal, generate, save, update, hasVision, waiting:run.waiting, ...shared }) : null;
+    const jobs=pagepilotJobs.create(run,shared);
+    run.verifyWord=async()=>{
+      const rev=state.wordCursor?.revision;
+      if(!rev)return;
+      const current=await run.identity();
+      if(!current || current.id!==state.documentId || current.path!==state.document)
+        throw Error('Word 文档已切换或重新打开，旧快照已失效。请重新读取正文后开始新任务。');
+      const check=payload(await invoke('pagepilot_context',{start:1,count:1,max_chars:128,expected_revision:rev}));
+      if(check?.document?.revision!==rev)throw Error('Word 快照已变化，不能接续旧游标。');
+    };
+    function result(name, raw, args={}) {
+      const value0=payload(raw);
+      if(name.startsWith('workspace_')){
+        for(const item of name==='workspace_read_batch'?value0?.results||[]:[value0]){
+          if(!item?.file_id || item.skipped)continue;
+          const source=state.sources.find(f=>f.id===item.file_id);
+          if(item.error){fileFailure(source,name,item.error);continue;}
+          if(source&&source.revision===item.revision){
+            source.used=true;
+            if(source.parseFailure&&item.units?.length){
+              if(source.error===source.parseFailure.message){source.error='';source.status='sampled';}
+              delete source.parseFailure;
+            }
+            if(source.status==='unread')source.status='sampled';
+            if(item.units?.length)source.sampled={from:item.units[0].location,to:item.units.at(-1).location,
+              next:item.next,excerpt:clip(item.units.map(u=>u.text).join('\n'),340)};
+          }
+        }
+      }
+      const media = raw?.content?.filter?.(p => /image/.test(p.type));
+      if (media?.length) {
+        if(!hasVision)throw Error('当前模型不支持视觉，图片未进入对话。');
+        // Internal workers call the native executor directly and count their
+        // images on commit. This path covers the coordinator's own views.
+        state.images += media.length;
+        const viewSource=state.sources.find(f=>f.id===value0?.file_id);
+        state.views=[...(state.views||[]),{step:state.steps+1,name:viewSource?.name||value0?.name||value0?.document,ref:viewSource?.ref,
+          page:value0?.page,asset:value0?.asset,region:value0?.region,tool:name}].slice(-24);
+        return {...raw,content:raw.content.map(p=>{
+          if(p.type!=='text'||!value0||typeof value0!=='object')return p;
+          return {...p,text:encode({...value0,file_id:viewSource?.ref||value0.file_id,
+            retention:'Images may leave the prompt at a checkpoint. For longer work, call agent_note to record exact observations and source. Reopen a region only for unresolved details.'})};
+        })};
+      }
+      let value = value0;
+      if (['workspace_list','workspace_find'].includes(name)) value = register(state, value,name==='workspace_list'?args.directory_id:undefined);
+      if (name === 'workspace_excel_info') {
+        state.excel = { version: value.version, modern: value.modern_functions };
+        for (const n of ['workspace_excel_read','workspace_excel_edit']) if (tools[files+n]) requested.add(files+n);
+      }
+      if (name === 'workspace_excel_read' || name === 'workspace_excel_edit') {
+        if(!state.excel&&tools[files+'workspace_excel_info'])requested.add(files+'workspace_excel_info');
+        for (const sample of name === 'workspace_excel_read' ? [value] : value?.verified || []) {
+          if (!sample?.sheet || !sample?.returned_range) continue;
+          const source = state.sources.find(f => f.id === value.file_id);
+          if (source?.status === 'unread') source.status = 'sampled';
+          const literals = sample.values?.flat().filter(v => typeof v === 'string' && v.startsWith('=')).length || 0;
+          if (literals) sample.warning = 'Values beginning with "=" are TEXT, not calculated numbers. Use op=formula to calculate, then verify the new version.';
+          state.cells.push({ file_id: value.file_id, name: value.name || source?.name, sheet: sample.sheet, range: sample.returned_range,
+            formulas: sample.formulas?.length || 0, literals,
+            revision: value.revision, preview: clip(encode(sample.values), 700), errors: sample.errors?.length || 0 });
+        }
+        state.cells = state.cells.slice(-32);
+      }
+      if (name === 'pagepilot_context'&&value?.document) {
+        run.inspected = true;
+        const d=value.document;
+        state.wordCursor={revision:d.revision,total:d.totalParagraphs,first:d.paragraphs?.[0]?.index,
+          last:d.paragraphs?.at(-1)?.index,more:d.truncated,nextStart:d.nextStart,nextOffset:d.nextOffset||0};
+      }
+      if (name === 'pagepilot_capabilities') run.capabilities = true;
+      if(name.startsWith('workspace_')&&reads.has(name)&&value&&typeof value==='object'){
+        const project=item=>{
+          const src=item?.file_id&&state.sources.find(f=>f.id===item.file_id);
+          return src?{...item,file_id:src.ref}:item;
+        };
+        if(Array.isArray(value.results))value={...value,results:value.results.map(project)};
+        value=project(value);
+      }
+      return condense(value, name);
+    }
+    function resolveSource(args) {
+      // Only the catalog for this chat can resolve an alias. A similarly
+      // named file from another directory or an invented ID is never guessed.
+      if (!args?.file_id || typeof args.file_id !== 'string') return args;
+      if (typeof args.revision === 'string') {
+        const { revision, ...rest } = args;
+        if (rest.expected_revision && rest.expected_revision !== revision) throw Error('两个来源版本不一致，请重新列出文件。');
+        args = { ...rest, expected_revision: revision };
+      }
+      const id = args.file_id;
+      const published=state.outputs.find(d=>d.ref===id||d.file_id===id);
+      if(published)return {...args,file_id:published.file_id,expected_revision:args.expected_revision||published.revision};
+      const receipt = state.actions.find(a => a.status === 'saved' && a.file_id?.startsWith('results:') &&
+        (a.file_id === id || a.name === id || a.paper_ref === id));
+      if (receipt) return { ...args, file_id: receipt.file_id, expected_revision: args.expected_revision || receipt.revision };
+      const source = state.sources.find(s => s.id === id || s.ref === id || s.id === id + ':');
+      if (!source) return args;
+      return { ...args, file_id: source.id, expected_revision: args.expected_revision || source.revision };
+    }
+    async function execute(key, args, options, sections) {
+      signal.throwIfAborted();
+      const name = label(key);
+      if(!hasVision&&(name==='workspace_view'||name==='pagepilot_view'||name==='pagepilot_read_embedded'&&args.operation==='view'))
+        throw Error('当前模型不支持视觉，未读取图片。请使用文字工具或切换视觉模型。');
+      if (key.startsWith(files)) {
+        if (args.workspace_id != null && args.workspace_id !== state.workspace)
+          throw Error('工作区不匹配。省略 workspace_id，工具将使用当前对话已绑定的资料库。');
+        args={...args,workspace_id:state.workspace};
+        if(name==='workspace_list' && args.directory_id)
+          args={...args,directory_id:pagepilotResearch.directory(state,args.directory_id)};
+        args = resolveSource(args);
+        if (name === 'workspace_read_batch' && Array.isArray(args.requests))
+          args = { ...args, requests: args.requests.map(resolveSource) };
+        if (name === 'workspace_excel_edit' && Array.isArray(args.actions)) {
+          args = { ...args, actions: args.actions.map(a => {
+            if (a?.op !== 'import_range') return a;
+            if (a.file_id && a.source_file_id && a.file_id !== a.source_file_id) throw Error('导入来源不一致，请指定一个 file_id。');
+            return resolveSource({ ...a, file_id: a.file_id || a.source_file_id });
+          }) };
+        }
+      }
+      if (key.startsWith(word)) {
+        const doc = await run.identity();
+        if (!doc || doc.id !== run.doc?.id || doc.path !== run.doc?.path)
+          throw Error('当前 Word 文档已切换，请在目标文档重新发送。');
+        // Some OpenAI-compatible streams encode the no-argument call as
+        // an empty string which the pinned SDK parses as {raw:""}.
+        if (name === 'pagepilot_capabilities') args = {};
+        if (name === 'pagepilot_context'){
+          // Some models pass the document hint from adjacent Word tools.
+          // Only remove a redundant hint for the bound document, never redirect.
+          if(Object.hasOwn(args,'document')){
+            const {document,...rest}=args;
+            if(!document || (document!==doc.path&&document!==doc.name))
+              throw Error('请求的文档与当前 Word 绑定不一致，请核对当前文档。');
+            args=rest;
+          }
+          const pos=state.wordCursor;
+          args={...args,count:Math.min(80,args.count||40),max_chars:Math.min(args.max_chars||12000,Math.max(512,Math.floor(budget.window*.28)))};
+          if(pos?.more&&pos.revision&&args.start===pos.nextStart&&(args.start>1||args.offset)){
+            args.expected_revision ||= pos.revision;
+            args.offset ??=pos.nextOffset;
+          }
+        }
+      }
+      signal.throwIfAborted();
+      if (reads.has(name)){
+        const source=key.startsWith(files)&&args.file_id&&state.sources.find(f=>f.id===args.file_id);
+        const id=source?.revision&&args.expected_revision===source.revision?fingerprint([key,args]):'';
+        if(id&&source.parseFailure?.revision===source.revision&&rejected.has(id))
+          throw Error('同一版本、相同参数已解析失败。'+rejected.get(id)+' 请换用独立来源、校验过的副本或其他格式，明确报告原件缺口。');
+        let value;
+        try{value=result(name,await readOnly(name,()=>tools[key].execute(args,options)),args);}
+        catch(error){
+          if(id&&id.length<3000&&pagepilotRecovery.classify(error)==='format'){
+            fileFailure(source,name,error);
+            rejected.set(id,source.parseFailure.message);
+            if(rejected.size>128)rejected.delete(rejected.keys().next().value);
+          }
+          throw error;
+        }
+        if(name==='workspace_list'&&args.directory_id){
+          const archive=state.sources.find(f=>f.archive&&f.id===args.directory_id);
+          if(archive){
+            archive.used=true;
+            if(archive.status==='unread')archive.status='sampled';
+            archive.archivePage={listed:value.entries?.length,next:value.next_cursor,skipped:value.skipped};
+          }
+        }
+        recordRead(name,args);
+        if(state.duplicateRead?.step===state.steps+1&&state.duplicateRead.tool===name&&
+            value&&typeof value==='object'&&!Array.isArray(value)&&!value.content)
+          return {...value,pagepilot_repeat:'Already read this range. Use the result or try another range. Do not restart a completed task.'};
+        return value;
+      }
+      if(run.waiting())throw Error('收到新要求，尚未执行此次修改。请先更新计划。');
+      if (state.pending) throw Error('上一次写入结果不明。先检查目标文件，再明确开始新任务，不能自动重放。');
+      if (run.resumed && key.startsWith(word) && !run.inspected)
+        throw Error('恢复后必须先重新读取 pagepilot_context 并核对已写入内容。');
+      const signature = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint([key,args])))),
+        b => b.toString(16).padStart(2,'0')).join('');
+      if (state.actions.some(a => a.signature === signature && !a.status.startsWith('error')))
+        throw Error('本任务已调用过相同的写入，请先核对文件，不能自动重放。');
+      const record = { name, step: state.steps, sections, signature, status: 'pending' };
+      if (key.startsWith(word)) run.emptyRanges.clear();
+      state.pending = record;
+      await save();
+      signal.throwIfAborted();
+      if(run.waiting()){
+        state.pending=null;await save();
+        throw Error('收到补充要求。修改尚未提交，请按新要求核对。');
+      }
+      let value;
+      try {
+        const response = await tools[key].execute(args, options);
+        value = result(name, response);
+        record.status = value?.status || (value?.saved === true ? 'saved' : 'returned; verify result');
+        if (value?.file_id) Object.assign(record, { file_id: value.file_id, name: value.name || name, revision: value.revision });
+        if(record.status==='saved'&&record.file_id?.startsWith('results:')){
+          state.lastPaper=(state.lastPaper||0)+1;
+          record.paper_ref='W'+state.lastPaper;
+          value={...value,paper_ref:record.paper_ref,
+            next_step:'Read back with workspace_excel_read file_id='+record.paper_ref+' and the exact sheet and range. workspace_analyze creates another file, never use it just to verify.'};
+        }
+        if (sections && value?.status === 'completed') {
+          for (const key of sections) state.notes.find(n => n.key === key).inserted = true;
+        }
+        if(key.startsWith(word)){
+          state.wordCursor=null;run.emptyRanges.clear();run.inspected=false;
+        }
+      } catch (error) {
+        // A lost response does not prove the edit failed. Keep the durable
+        // pending receipt intact and prevent subsequent writes in this run.
+        const message=String(error?.message||error);
+        const phase=(name==='workspace_analyze'||name==='workspace_excel_edit')&&key===files+name?
+          new RegExp("^(?:Error calling tool '"+name+"':\\s*)?\\[PP_(NO_COMMIT|UNCONFIRMED)\\]").exec(message)?.[1]:null;
+        if(!signal.aborted&&phase==='NO_COMMIT')record.status='error; not published';
+        else if(!signal.aborted&&!phase&&!['network','throttle','busy','io','space','unknown'].includes(pagepilotRecovery.classify(error))&&
+            !/disconnect|断开|EIO|I\/O error|failed to write|结果不明|PP_UNCONFIRMED/i.test(message))
+          record.status='error; verify before retry';
+        throw error;
+      } finally {
+        if (!signal.aborted && record.status !== 'pending') {
+          state.actions.push(record);
+          state.actions = state.actions.slice(-128);
+          state.pending = null;
+          await save();
+        }
+      }
+      return value;
+    }
+    function memory({ key, offset = 0, chunk=0 }) {
+      if(key==='updates'){
+        const text=state.updates.map(u=>u.text).join('\n\n'),end=offset+3000;
+        return {text:text.slice(offset,end),next:end<text.length?end:null};
+      }
+      if(key==='jobs')return jobs.index(offset);
+      if(key.startsWith('batch:'))return jobs.batchPage(key.slice(6),offset);
+      if(key.startsWith('issues:'))return jobs.batchPage(key.slice(7),offset,true);
+      if(key.startsWith('job:'))return jobs.memory(key.slice(4),chunk,offset);
+      if (key === 'sources') return { count: state.sources.length, start: offset,
+        folders:state.folders?.slice(offset,offset+20).map(f=>({directory_id:f.ref,name:f.name})),
+        files: state.sources.slice(offset, offset + 20).map(({ref, name, status, next, error}) => ({ref, name, status, next, error})) };
+      if (/^F\d+$/i.test(key)) {
+        const item = state.sources.find(s => s.ref === key.toUpperCase());
+        if (!item) throw Error('没有这个文件编号');
+        return { ...card(item, offset), file_id: item.ref, focus: item.focus };
+      }
+      if (key === 'index') return { earlierPlan: state.plan, notes: state.notes.map(n => ({ key: n.key, length: n.text.length, inserted: n.inserted })),
+        actions: state.actions.slice(-6), cells: state.cells.slice(-2), logs: state.log.slice(-6),
+        recovery: state.recovery?.events.slice(-6), results: budget.keys() };
+      if (key === 'input' || /^R\d+$/.test(key)) return budget.read(key, offset);
+      const note = state.notes.find(n => n.key === key);
+      if(!note&&/^[DW]\d+$/i.test(key)){
+        const ref=key.toUpperCase(),paper=ref[0]==='W';
+        const record=paper?state.actions.find(a=>a.paper_ref===ref&&a.status==='saved'):state.outputs.find(d=>d.ref===ref);
+        if(record)return {file_id:ref,name:record.name,revision:record.revision,characters:record.characters,
+          readBackMatched:record.readBackMatched,audit:record.audit,next:paper?'workspace_excel_info / workspace_excel_read':'workspace_read'};
+      }
+      if(!note&&state.batches.some(b=>b.key===key)&&!state.jobs.some(j=>j.key===key))return jobs.batchPage(key,offset);
+      if(!note&&state.jobs.some(j=>j.key===key)&&!state.batches.some(b=>b.key===key))return jobs.memory(key,chunk,offset);
+      if (!note) throw Error('未找到记录，请先查看 index');
+      const end = offset + Math.min(4000, Math.floor(budget.window / 13));
+      return { key, offset, text: note.text.slice(offset, end),
+        next: end < note.text.length ? end : null, inserted: note.inserted };
+    }
+    const local = {};
+    const add = (name, description, shape, execute) => {
+      local[name] = { description, inputSchema: z.object(shape), execute: (args, options) => {
+        signal.throwIfAborted();
+        return execute(args, options);
+      } };
+    };
+    add('agent_tools', 'Search all tools by exact name or English keyword (e.g. workspace_excel_edit, word_live, table). Matching tools are enabled on the NEXT step. Use for tools absent here.',
+      { query: z.string().min(1).max(140), offset: z.number().int().nonnegative().optional() }, ({ query, offset = 0 }) => {
+        const q = query.toLowerCase().trim();
+        // A managed MCP server may become ready after this turn was sent.
+        // Install exactly the same scoped wrappers as the initial catalog.
+        if(run.currentTools){
+          const live=run.currentTools();
+          for(const key of Object.keys(live).sort()){
+            if(!(key.startsWith(files)||(run.doc&&key.startsWith(word)))||!live[key]?.execute)continue;
+            if(!Object.hasOwn(tools,key)){
+              tools[key]=live[key];originals.push(key);install(key,live[key]);
+            }
+          }
+        }
+        const matches = originals.filter(n => n.toLowerCase().includes(q) || (tools[n].description || '').toLowerCase().includes(q))
+          .sort((a, b) => Number(label(b) === q) - Number(label(a) === q) || Number(b.includes(q)) - Number(a.includes(q)));
+        const page = matches.slice(offset, offset + 8);
+        for (const name of page.reverse()) { requested.delete(name); requested.add(name); }
+        return { matches: page.reverse(), total: matches.length, offset, guidance: 'If absent next step request its exact name separately.' };
+      });
+    add('agent_memory', 'Recall index (notes, actions, cells, logs), jobs, batch:name (counts, duplicates and 12 ordered previews), issues:name (unfinished only), job:name (saved output, zero-based chunk and character offset), sources (20/page), F1 (4 evidence segments/page), D1 audit or W1 metadata, input, updates, note or R1 preview. offset is zero-based.',
+      { key: z.string().min(1), offset: z.number().int().nonnegative().optional(),chunk:z.number().int().nonnegative().optional() }, memory);
+    add('agent_note', 'Checkpoint a plan (key=plan), evidence with location, or a complete report chapter by unique key. Same key replaces that note. Does not write Word.',
+      { key: z.string().min(1).max(60), text: z.string().min(1).max(14000) }, async ({ key, text }) => {
+        if (/^(sources|input|index|jobs|updates|[RF]\d+)$/i.test(key)||key.startsWith('job:')) throw Error('保留编号，请换一个名称。');
+        if (key === 'plan') {state.plan = clip(text, 1800);state.planAt=state.steps+1;}
+        else {
+          const existing = state.notes.find(n => n.key === key);
+          if (existing?.inserted) throw Error('该章节已插入，另存新章节并先核对文档。');
+          if (existing) existing.text = text;
+          else {
+            if (state.notes.length >= 150) throw Error('章节记录已满');
+            state.notes.push({ key, text });
+          }
+        }
+        await save();
+        return { saved: key, length: key === 'plan' ? state.plan.length : text.length };
+      });
+    if(count)add('agent_tasks','Define and run arbitrary isolated subtasks. Each item has unique key, goal, inputs (F1, F2-F5, D1 published document, note:key, job:key for earlier job or dependency). Include inputs explicitly; workers have no tools or history. mode auto/text/vision. Default transforms each input segment separately. join=true combines small inputs. Resume partial jobs via keys. steps=segments per job per call.',
+      {items:z.array(z.object({key:z.string().min(1).max(60),goal:z.string().min(1).max(1800),inputs:z.array(z.string()).max(64).optional(),mode:z.enum(['auto','text','vision']).optional(),join:z.boolean().optional()})).max(16).optional(),
+        keys:z.array(z.string()).max(16).optional(),steps:z.number().int().min(1).max(12).optional()},jobs.dispatch);
+    if(count)add('agent_batch','Optional large fan-out. New batch requires key and goal. For an entire folder use directory_id="G1" and OMIT refs. All immediate supported non-archive files, auto-paginated, filename order. Only for a subset, instead give refs=["F1-F300"]. Up to 500. For exact extraction use check=source_token (one literal token from text) and optionally anchor (exact marker on same line). Other checks: line, number, json. Invalid outputs retried individually. Key alone resumes unfinished items. Inspect skipped/errors. Publish all via parts=["batch:key"].',
+      {key:z.string().min(1).max(48),goal:z.string().min(1).max(1800).optional(),refs:z.array(z.string()).min(1).max(500).optional(),directory_id:z.string().optional(),mode:z.enum(['auto','text','vision']).optional(),
+        check:z.enum(['line','number','json','source_token']).optional(),anchor:z.string().min(1).max(100).optional(),
+        repair_hint:z.string().min(1).max(480).optional().describe('After failed output checks only, clarify the original format with key and repair_hint. Retries unverified work only. Never change the target value.'),
+        from_batch:z.string().min(1).max(48).optional().describe('Repair coverage under a NEW batch key. Supply old key, correct directory_id or refs, omit goal. Reuse only identical, verified source versions and preserve the old batch.'),
+        pack:z.boolean().optional().describe('Optional for short texts with check=source_token AND a literal anchor. Share one worker request across up to 6 items, each verified independently with individual fallback. Omit if isolation required.')},jobs.batch);
+    add('agent_publish','Make a new workspace file from ordered parts: batch:key, job:key (all chunks), note:key, D1 (previous publication), or generated document F ref. Title is added automatically. For authored DOCX reports use layout=report to turn note lines into paragraphs and ##/### headings into Word styles. For verbatim work use literal (default). labels adds source headings, breaks starts each part on a new page. Text assembly only. Never changes active Word or originals.',
+      {title:z.string().min(1).max(100),parts:z.array(z.string()).min(1).max(500),format:z.enum(['docx','md','txt']).optional(),labels:z.boolean().optional(),breaks:z.boolean().optional(),layout:z.enum(['literal','report']).optional()},jobs.publish);
+    if (research) add('agent_research', 'For multi-file research, run parallel isolated readers on listed file refs e.g. ["F1-F8","F12"]. Up to 16 files, 3 segments each. Scans/images use vision. Repeat partial refs for next segments. Read means extracted text or specified images only. No writes.',
+      { refs: z.array(z.string()).min(1).max(16), focus: z.string().min(1).max(1000) }, research);
+    if (tools[word+'pagepilot_object_edit']) add('agent_insert', 'Only for user-requested Word writing. Join saved chapter keys in order, insert plain text once at a fresh inspected empty main-story range handle via approved pagepilot_object_edit. Re-read to verify.',
+      { keys: z.array(z.string()).min(1).max(30), handle: z.string().min(1) }, ({ keys, handle }, options) => serial(async () => {
+        if (new Set(keys).size !== keys.length || !run.emptyRanges.has(handle)) throw Error('请使用本轮检查到的空范围和不重复的章节。');
+        const text = keys.map(key => {
+          const n = state.notes.find(n => n.key === key);
+          if (!n || n.inserted) throw Error('章节不存在或已经插入：' + key);
+          return n.text;
+        }).join('\r\r').replace(/\r?\n/g, '\r') + '\r';
+        if (text.length > 60000) throw Error('每批最多 60000 字符，请分章插入。');
+        run.emptyRanges.delete(handle);
+        return execute(word+'pagepilot_object_edit', { document: run.doc.path, handle, operation: 'text', parameters: { text } }, options, keys);
+      }));
+    const wrapped = {};
+    // Bind the workspace once. Asking the model to copy a long opaque ID on
+    // every call wastes tokens and creates avoidable errors after compaction.
+    function scopedSchema(key,tool){
+      if(!key.startsWith(files)||!tool.inputSchema||typeof jsonSchema!=='function')return {};
+      const src=asSchema(tool.inputSchema),schema=src.jsonSchema;
+      if(!schema?.properties?.workspace_id)return {};
+      const {workspace_id,...properties}=schema.properties;
+      const required=(schema.required||[]).filter(n=>n!=='workspace_id');
+      return {inputSchema:jsonSchema({...schema,properties,required}, {validate:async value=>{
+        if(value?.workspace_id!=null&&value.workspace_id!==state.workspace)
+          return {success:false,error:Error('Omit workspace_id. This tool is bound to the current chat.')};
+        const args={...value,workspace_id:state.workspace};
+        return src.validate?src.validate(args):{success:true,value:args};
+      }})};
+    }
+    function install(key,tool){
+      if (!tool.execute || !(key.startsWith(word) || key.startsWith(files))) { wrapped[key] = tool; return; }
+      wrapped[key] = { ...tool, ...scopedSchema(key,tool), execute: async (args, options) => {
+        const act = () => execute(key, args, options);
+        const value = await (key.startsWith(word) || !reads.has(label(key)) ? serial(act) : act());
+        if (key === word+'pagepilot_objects' && (args.kind || 'schema') === 'schema') run.schema = true;
+        if (key === word+'pagepilot_objects' && args.kind === 'range' && (args.scope?.area ?? 'main') === 'main' &&
+            Number.isInteger(args.scope?.start) && args.scope.start === args.scope.end) {
+          for (const obj of value?.objects || []) {
+            if (obj.handle && obj.properties?.start === args.scope.start && obj.properties.end === args.scope.end)
+              run.emptyRanges.set(obj.handle, args.scope.start);
+          }
+        }
+        return value;
+      } };
+    }
+    for(const [key,tool] of Object.entries(tools))install(key,tool);
+    let previous,previousWindow,toolLimit=Infinity;
+    function tighten(){
+      const ceiling=Math.floor((budget.window-budget.output-256)*.92/budget.adjustment);
+      const available=ceiling-budget.system.reduce((n,m)=>n+budget.cost(m),0)-1010;
+      const next=Math.max(0,Math.min(available,Math.floor((budget.window-budget.output)*.19)));
+      if(next>=toolLimit)return false;
+      toolLimit=next;previous=null;
+      return true;
+    }
+    function choose() {
+      // Ordinary steps reuse the manifest byte for byte. Recalibration of
+      // token estimates alone must not reshuffle the available tools.
+      const same=previous&&budget.window===previousWindow;
+      const wanted=[...requested].reverse().filter(n=>wrapped[n]&&
+        (hasVision||![word+'pagepilot_view',files+'workspace_view'].includes(n)));
+      if(same&&wanted.every(key=>previous[key]))return previous;
+      const set = {};
+      const max = Math.min(toolLimit,Math.floor((budget.window - budget.output) * .42));
+      let cost = 0;
+      function take(key, t, force = false) {
+        if (!t || set[key]) return;
+        if(!hasVision && [word+'pagepilot_view',files+'workspace_view'].includes(key))return;
+        const n = budget.toolCost(key, t);
+        if (force || cost + n <= max) { set[key] = t; cost += n; }
+      }
+      if(same){
+        const additions=wanted.filter(key=>!previous[key]);
+        const need=Object.entries(previous).reduce((n,[k,t])=>n+budget.toolCost(k,t),0)+
+          additions.reduce((n,k)=>n+budget.toolCost(k,wrapped[k]),0);
+        if(need<=max){
+          previous={...previous,...Object.fromEntries(additions.map(k=>[k,wrapped[k]]))};
+          return previous;
+        }
+      }
+      for(const key of ['agent_tools','agent_memory'])take(key,local[key],true);
+      if(Number.isFinite(toolLimit))for(const key of wanted)take(key,wrapped[key]);
+      for (const [key, t] of Object.entries(local)) take(key,t);
+      for (const key of wanted) take(key, wrapped[key]);
+      for (const key of originals) if (!key.startsWith(word) && !key.startsWith(files)) take(key, wrapped[key]);
+      for (const name of core) {
+        const key = (name.startsWith('workspace_') ? files : word) + name;
+        take(key, wrapped[key]);
+      }
+      previousWindow=budget.window;
+      previous=set;
+      return previous;
+    }
+    return { choose,tighten,memory, settle: () => Promise.all([queue,jobs.settle()]) };
+  }
+  return { registry, label, condense, repair };
+})();

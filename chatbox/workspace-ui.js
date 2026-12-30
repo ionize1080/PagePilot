@@ -19,7 +19,10 @@
     #panel{inset:auto;margin:0;position:fixed;width:min(372px,calc(100vw - 20px));max-height:min(530px,calc(100vh - 72px));padding:0;border:1px solid var(--line);border-radius:19px;background:var(--surface);color:inherit;box-shadow:0 22px 70px #18253b28,0 3px 12px #18253b0b;backdrop-filter:blur(24px) saturate(140%);overflow:hidden;opacity:1}#panel:popover-open{display:flex;flex-direction:column}#panel::backdrop{background:transparent}header{display:flex;align-items:center;padding:17px 15px 10px;gap:10px}.brand{width:36px;height:36px;display:grid;place-items:center;background:linear-gradient(145deg,#edf5ff,#dceaff);color:var(--blue);border-radius:11px}.heading{flex:1;min-width:0}h2{font-size:15px;line-height:1.3;font-weight:650;letter-spacing:-.3px;margin:0}.subtitle{color:var(--muted);font-size:11px;margin-top:4px}.icon{width:32px;padding:7px;flex:none}nav{display:flex;gap:6px;padding:0 16px 12px}nav button{border:1px solid var(--line);background:var(--field);flex:1;font-size:12px}.primary{color:var(--blue)}#body{margin:0 10px;border-radius:12px;overflow:auto;min-height:140px;max-height:285px;overscroll-behavior:contain;scrollbar-width:thin}#empty{text-align:center;padding:25px 12px 28px;border:1px dashed var(--line);border-radius:12px;margin:2px 4px 8px}#empty .large{width:42px;height:42px;border-radius:13px;background:#1764db09;color:#729acc;margin:0 auto 12px;display:grid;place-items:center}#empty b{font-size:13px;font-weight:550}p{color:var(--muted);font-size:11px;line-height:1.7;margin:7px 0 0}#crumb{display:flex;align-items:center;gap:4px;padding:0 4px 6px;color:var(--muted);font-size:11px;min-width:0}#crumb span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row{display:flex;align-items:center;gap:9px;padding:8px 6px;border-radius:10px;min-width:0}.row:hover{background:var(--hover)}.fileicon{height:33px;width:29px;display:grid;place-items:center;border-radius:7px;background:#1764db09;color:#6b88b6;flex:none}.row[data-kind=folder] .fileicon{color:var(--blue)}.detail{min-width:0;flex:1;display:block;text-align:left;padding:1px 0;border-radius:3px}.name{font-size:12px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.meta{font-size:10px;display:block;color:var(--muted);padding-top:4px}.remove{color:#87909f;opacity:0}.row:hover .remove,.remove:focus-visible{opacity:1}.warning{color:#b77b1b!important}#more[hidden]{display:none}#more{display:flex;margin:4px auto;color:var(--blue);font-size:11px}footer{padding:11px 14px;display:flex;align-items:center;gap:7px;color:var(--muted);font-size:10px;border-top:1px solid var(--line);margin-top:10px}.dot{height:5px;width:5px;border-radius:50%;background:#5b9b83}footer .hint{flex:1}#status{padding:0 17px 10px;color:var(--muted);font-size:11px;line-height:1.5;overflow-wrap:anywhere}#status:empty{display:none}#prefs{padding:8px 18px 18px}#prefs[hidden],#body[hidden]{display:none}label{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:12px 0}input{width:85px;border:1px solid var(--line);background:var(--field);color:inherit;border-radius:8px;padding:7px}#save{background:var(--blue);color:white;width:100%;margin-top:12px}#panel.dragging #body{outline:2px solid var(--blue);background:#1764db0c}.support{font-size:10px;color:var(--muted);line-height:1.7}#status.error{color:#c0483d}
     :host([dark]){--surface:rgba(34,37,44,.97);--line:#ffffff19;--muted:#a5aebb;--hover:#8ab4f815;--blue:#8bb9ff;--field:#2c3039;color:#edf0f5;color-scheme:dark}:host([dark]) .brand{background:#32507a44}:host([dark]) #save{background:#417fd7;color:white}
     @media(prefers-reduced-motion:no-preference){#panel{animation:pp-appear .15s ease-out}@keyframes pp-appear{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}}
-    @media(prefers-contrast:more){:host{--line:currentColor;--surface:Canvas;--muted:CanvasText}#panel{backdrop-filter:none}}
+    .row[data-paper] .fileicon,.ai-badge{color:#08735c}:host([dark]) .row[data-paper] .fileicon,:host([dark]) .ai-badge{color:#71e4c1}
+    .row[data-paper] .meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;line-height:1.4}
+    .ai-badge{display:inline-block;flex:none;background:#0e9b741a;border:1px solid #0e9b7424;border-radius:5px;font-weight:600;padding:0 5px;font-size:10px;white-space:nowrap}
+    @media(prefers-contrast:more){:host{--line:currentColor;--surface:Canvas;--muted:CanvasText}#panel{backdrop-filter:none}.ai-badge{color:CanvasText;border-color:CanvasText}}
   `;
   class Workspace extends HTMLElement {
     constructor() {
@@ -58,6 +61,7 @@
       this.$('panel').addEventListener('dragend', () => this.clearDrop());
       this.resize = () => { if (this.$('panel').matches(':popover-open')) this.place(); };
       this.changed = () => this.onSession();
+      this.tasks = window.pagepilotTaskPanel?.(this);
     }
     $(id) { return this.shadowRoot.getElementById(id); }
     virtualParent() { return [...this.stack].reverse().find(e => e.virtual)?.id || ''; }
@@ -87,13 +91,18 @@
         else if(e.dataTransfer.files.length) await this.added(await api.add(session(),Array.from(e.dataTransfer.files),parent),true);
       });
     }
-    connectedCallback() { window.addEventListener('resize', this.resize); window.addEventListener('pagepilot:session', this.changed); window.addEventListener('pagepilot:files', this.changed); this.refresh(); }
-    disconnectedCallback() { window.removeEventListener('resize', this.resize); window.removeEventListener('pagepilot:session', this.changed); window.removeEventListener('pagepilot:files', this.changed); }
+    connectedCallback() { window.addEventListener('resize', this.resize); window.addEventListener('pagepilot:session', this.changed); window.addEventListener('pagepilot:files', this.changed); this.tasks?.connect(); this.refresh(); }
+    disconnectedCallback() { window.removeEventListener('resize', this.resize); window.removeEventListener('pagepilot:session', this.changed); window.removeEventListener('pagepilot:files', this.changed); this.tasks?.disconnect(); }
     place() {
       const r = this.getBoundingClientRect(), p = this.$('panel');
-      p.style.left = `${Math.max(10, Math.min(r.left, innerWidth - Math.min(372, innerWidth - 20) - 10))}px`;
-      p.style.bottom = `${Math.max(10, innerHeight - r.top + 9)}px`;
-      p.style.maxHeight = `${Math.max(160, Math.min(530, r.top - 22))}px`;
+      const wide=innerWidth>=740&&p.classList.contains('agent-view');
+      p.toggleAttribute('wide',wide);
+      const width=Math.min(wide?706:470,innerWidth-20);
+      p.style.width=width+'px';
+      p.style.left=Math.max(10,Math.min(r.left,innerWidth-width-10))+'px';
+      const anchor=r.top>=300?r.top:innerHeight;
+      p.style.bottom=Math.max(10,innerHeight-anchor+9)+'px';
+      p.style.maxHeight=Math.max(120,Math.min(678,anchor-22))+'px';
       const bg = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g);
       this.toggleAttribute('dark', document.documentElement.dataset.mantineColorScheme === 'dark' || document.documentElement.classList.contains('dark') || !!(bg && bg.length >= 3 && Number(bg[0]) + Number(bg[1]) + Number(bg[2]) < 240 && (bg.length < 4 || Number(bg[3]) > 0)));
     }
@@ -101,6 +110,7 @@
     async run(fn) { try { this.status('正在处理…'); await fn(); } catch (e) { this.status(e.message, true); } }
     async onSession() {
       const next = session(), previous = this.currentSession; this.currentSession = next;
+      this.tasks?.refresh();
       if (previous !== next) { this.stack = []; this.selection.clear(); this.endOrganize(); ++this.request; }
       await this.refresh();
     }
@@ -113,6 +123,8 @@
         if (serial !== this.request || selected !== session()) return;
         this.$('badge').textContent = value.sourceCount ? String(value.sourceCount) : '';
         this.collections = value.collections;
+        if (value.skipped) this.status('压缩包中略过 '+value.skipped+' 项，包括目录或不可读成员。');
+        else if(this.$('status').textContent.startsWith('压缩包中略过'))this.status('');
         this.$('trigger').title = `参考工作区 · ${value.sourceCount} 个来源 · 单文件上限 ${value.maxFileMB} MB`;
         const crumb = this.$('crumb'); crumb.replaceChildren();
         const breadcrumbs=[{id:'',name:'所有资料',virtual:true},...this.stack];
@@ -121,34 +133,54 @@
         if (!value.entries.length && !cursor) { const empty = document.createElement('div'); empty.id = 'empty'; empty.innerHTML = `<div class="large">${icon('folder')}</div><b>${directory ? '这个文件夹里没有可见文件' : '把参考资料放在这里'}</b><p>${directory ? '可返回上一级继续浏览' : '拖入文件，或选择本机文件夹<br>无需整理上传，按问题读取所需内容'}</p>`; list.append(empty); }
         for (const entry of value.entries) {
           const row = document.createElement('div'); row.className = 'row'; row.dataset.kind = entry.kind;
+          row.dataset.ext=entry.kind==='folder'?'folder':entry.name.split('.').at(-1).toLowerCase().slice(0,8);
           row.dataset.id=entry.id;row.tabIndex=0;row.setAttribute('aria-selected',String(this.selection.has(entry.id)));
-          const movable = !entry.generated || entry.kind === 'file';
+          const movable = !entry.member && (!entry.generated || entry.kind === 'file');
+          const browsable=entry.kind==='folder'||entry.archive&&!entry.overLimit&&!entry.unavailable;
           row.draggable=movable;
-          const selectEntry=e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();e.stopPropagation();this.selection.has(entry.id)?this.selection.delete(entry.id):this.selection.add(entry.id);row.setAttribute('aria-selected',String(this.selection.has(entry.id)));return true;}return false;};
+          const selectEntry=e=>{if(entry.member)return false;if(e.ctrlKey||e.metaKey){e.preventDefault();e.stopPropagation();this.selection.has(entry.id)?this.selection.delete(entry.id):this.selection.add(entry.id);row.setAttribute('aria-selected',String(this.selection.has(entry.id)));return true;}return false;};
           row.onclick=e=>selectEntry(e);
-          row.onkeydown=e=>{if(e.target!==row)return;if(e.key==='F2'&&entry.virtual){e.preventDefault();this.organize('rename',entry);}else if(e.key===' '){e.preventDefault();this.selection.has(entry.id)?this.selection.delete(entry.id):this.selection.add(entry.id);row.setAttribute('aria-selected',String(this.selection.has(entry.id)));}else if(e.key==='Escape'){this.selection.clear();this.refresh();}};
+          row.onkeydown=e=>{if(e.target!==row||entry.member)return;if(e.key==='F2'&&entry.virtual){e.preventDefault();this.organize('rename',entry);}else if(e.key===' '){e.preventDefault();this.selection.has(entry.id)?this.selection.delete(entry.id):this.selection.add(entry.id);row.setAttribute('aria-selected',String(this.selection.has(entry.id)));}else if(e.key==='Escape'){this.selection.clear();this.refresh();}};
           row.ondragstart=e=>{if(!movable){e.preventDefault();return;}const ids=this.selection.has(entry.id)?[...this.selection]:[entry.id];e.dataTransfer.setData('application/x-pagepilot-entry',JSON.stringify({session:selected,ids}));e.dataTransfer.effectAllowed='copyMove';};
           row.ondragover=e=>{const box=row.getBoundingClientRect(),ratio=(e.clientY-box.top)/box.height;const place=entry.virtual&&ratio>.23&&ratio<.77?'inside':ratio<.5?'before':'after';if(entry.generated&&!entry.virtual)return;this.dragOver(e,row,place==='inside'?entry.id:this.virtualParent(),place);};
           row.ondrop=e=>{const placement=row.dataset.drop;if(placement)this.drop(e,placement==='inside'?entry.id:this.virtualParent(),placement==='before'?entry.id:'',placement==='after'?entry.id:'');};
           const mark = document.createElement('span'); mark.className = 'fileicon'; mark.innerHTML = icon(entry.kind === 'folder' ? 'folder' : entry.vision && entry.extension !== '.pdf' ? 'image' : 'file');
-          const detail = document.createElement(entry.kind === 'folder' ? 'button' : 'div'); detail.className = 'detail'; detail.title = entry.name;
+          const detail = document.createElement(browsable ? 'button' : 'div'); detail.className = 'detail'; detail.title = entry.name;
           const name = document.createElement('span'); name.className = 'name'; name.textContent = entry.name;
           const meta = document.createElement('span'); meta.className = 'meta';
           const issue = entry.unavailable ? '文件已移动或不可用' : entry.overLimit ? '超过大小上限' : !entry.supported ? '此格式暂不支持' : '';
           meta.textContent = issue || (entry.virtual ? '虚拟文件夹 · 拖入整理' : entry.kind === 'folder' ? '本机文件夹 · 点击浏览' : `${entry.size < 1048576 ? (entry.size / 1024).toFixed(1) + ' KB' : (entry.size / 1048576).toFixed(1) + ' MB'} · ${entry.vision ? '支持视觉读取' : '按需读取'}`);
           if (issue) meta.classList.add('warning');
-          detail.append(name, meta); if (entry.kind === 'folder') detail.onclick = e => { if(selectEntry(e))return;e.stopPropagation();this.stack.push(entry); this.selection.clear();this.refresh(); };
+          else if(entry.archive) meta.textContent='压缩包 · 点击查看内容';
+          else if(entry.member) meta.textContent='包内文件 · '+meta.textContent;
+          if (entry.generated || entry.paperReference) {
+            const folder = entry.kind === 'folder';
+            row.dataset.paper = folder ? 'folder' : entry.paperReference ? 'reference' : 'file';
+            const badge = document.createElement('span');
+            badge.className = 'ai-badge'; badge.textContent = 'AI 生成';
+            if (!issue) meta.textContent = folder ? '点击查看与导出' : entry.paperReference ? (entry.extension==='.xlsx'?'底稿引用':'文稿引用') :
+              (entry.size < 1048576 ? (entry.size / 1024).toFixed(1) + ' KB' : (entry.size / 1048576).toFixed(1) + ' MB') + ' · 已保存';
+            meta.prepend(badge);
+          }
+          detail.append(name, meta); if (browsable) detail.onclick = e => { if(selectEntry(e))return;e.stopPropagation();this.stack.push(entry); this.selection.clear();this.refresh(); };
           row.append(mark, detail);
           if(movable){const actions=document.createElement('span');actions.className='actions';for(const [action,label,glyph] of (entry.virtual?[['rename','重命名','edit'],['move','移动到','move'],['delete','删除虚拟文件夹','trash']]:[['move','整理到虚拟文件夹','move']])){const button=document.createElement('button');button.className='icon';button.title=label;button.setAttribute('aria-label',`${label} ${entry.name}`);button.innerHTML=icon(glyph);button.onclick=e=>{e.stopPropagation();if(action==='delete')this.run(async()=>{const r=await api.collection(selected,{operation:'delete',id:entry.id});if(!r.cancelled){this.selection.clear();await this.refresh();this.status('虚拟文件夹已移除，原文件保留');}});else this.organize(action,entry);};actions.append(button);}row.append(actions);}
           if (entry.generated && entry.kind === 'file') {
-            for (const [action, label, glyph] of [['export','导出底稿','export'],['delete','删除底稿','trash']]) {
+            const kind=entry.id.startsWith('documents:')?'文稿':'底稿';
+            for (const [action, label, glyph] of [['export','导出'+kind,'export'],['delete','删除'+kind,'trash']]) {
               const control = document.createElement('button'); control.className = 'icon'; control.innerHTML = icon(glyph); control.title = label; control.setAttribute('aria-label', `${label} ${entry.name}`);
-              control.onclick = () => this.run(async () => { const r = await api[action](selected, entry.id); this.status(r.cancelled ? '' : action === 'export' ? '底稿已导出' : '底稿已删除'); await this.refresh(); }); row.append(control);
+              control.onclick = () => this.run(async () => {
+                const r = await api[action](selected, entry.id);
+                if(selected!==session())return;
+                if(r.empty && this.stack.at(-1)?.id===directory)this.stack.pop();
+                this.status(r.cancelled ? '' : kind+(action === 'export' ? '已导出' : '已删除')); await this.refresh();
+              }); row.append(control);
             }
           } else if ((!directory || directory.startsWith('virtual:')) && !entry.generated && !entry.virtual) { const remove = document.createElement('button'); remove.className = 'remove icon'; remove.innerHTML = icon('close'); remove.title = '移出工作区（不删除原文件）'; remove.setAttribute('aria-label', `移除 ${entry.name}`); remove.onclick = () => this.run(async () => { await api.remove(selected, entry.id); await this.refresh(); this.status('已移除，原文件保留'); }); row.append(remove); }
           list.append(row);
         }
         this.next = value.next_cursor; this.$('more').hidden = this.next === null;
+        this.tasks?.files?.(directory,selected);
         if(value.directory_limit_reached)this.status('此目录已达到 10 万项探测上限，请直接选择更具体的子文件夹。');
       } catch (e) { if (serial === this.request) this.status(e.message, true); }
     }

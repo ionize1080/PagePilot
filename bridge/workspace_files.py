@@ -20,8 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TEXT = {'.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.yaml', '.yml', '.xml', '.log', '.tex'}
 IMAGES = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff'}
-OFFICE = {'.doc', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm', '.xls', '.ppt'}
-SUPPORTED = TEXT | IMAGES | OFFICE | {'.pdf', '.html', '.htm', '.rtf', '.odt', '.ods', '.odp', '.epub'}
+TEXT |= {'.jsonl', '.ndjson', '.ini', '.rst'}
+IMAGES |= {'.jfif','.avif','.heic','.heif','.jpe','.jp2','.j2k','.ico','.ppm','.pgm','.pbm','.tga','.apng'}
+from workspace_archives import TYPES as ARCHIVES
+ALIASES = {'.pps': '.ppt', '.pot': '.ppt', '.ppsx': '.pptx', '.ppsm': '.pptm', '.potx': '.pptx', '.potm': '.pptm',
+           '.dot': '.doc', '.dotx': '.docx', '.dotm': '.docm', '.xlt': '.xls', '.xltx': '.xlsx', '.xltm': '.xlsm',
+           '.ott': '.odt', '.ots': '.ods', '.otp': '.odp'}
+OFFICE = {'.doc', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm', '.xls', '.ppt', '.xlsb'}
+SUPPORTED = TEXT | IMAGES | OFFICE | ARCHIVES | set(ALIASES) | {'.pdf', '.html', '.htm', '.rtf', '.odt', '.ods', '.odp', '.epub'}
 IGNORED = {'.git', '.svn', 'node_modules', '__pycache__', '.env', '$RECYCLE.BIN', 'System Volume Information'}
 MAX_CHARS = 16000
 
@@ -51,7 +57,12 @@ def workspace(workspace_id):
     data = json.loads(p.read_text(encoding='utf-8'))
     outputs = home() / 'results' / workspace_id
     if outputs.is_dir() and any(outputs.iterdir()):
-        data['sources'].append(dict(id='results', path=str(outputs), kind='folder', generated=True))
+        # Keep managed workbooks visible even if hundreds of sources precede
+        # them alphabetically. Virtual references retain their own ordering.
+        data['sources'].append(dict(id='results', path=str(outputs), kind='folder', generated=True, order=-1))
+    documents = home() / 'documents' / workspace_id
+    if documents.is_dir() and any(p for p in documents.iterdir() if not p.name.startswith('.')):
+        data['sources'].append(dict(id='documents',path=str(documents),kind='folder',generated=True,order=-2))
     return data
 
 
@@ -108,8 +119,9 @@ def metadata(path, source, relative=''):
     directory = path.is_dir()
     size = 0 if directory else path.stat().st_size
     ext = path.suffix.lower()
-    return dict(id=file_id(source, relative), name='分析底稿' if source.get('generated') and not relative else path.name, kind='folder' if directory else 'file', generated=source.get('generated', False),
-                extension=ext, size=size, supported=directory or ext in SUPPORTED,
+    folder_name = '生成文稿' if source['id']=='documents' else '分析底稿'
+    return dict(id=file_id(source, relative), name=folder_name if source.get('generated') and not relative else path.name, kind='folder' if directory else 'file', generated=source.get('generated', False),
+                extension=ext, size=size, supported=directory or ext in SUPPORTED, archive=not directory and ext in ARCHIVES,
                 overLimit=size > preferences()['maxFileMB'] * 1024 * 1024,
                 vision=ext in IMAGES or ext == '.pdf', revision=revision(path), order=source.get('order', 0))
 
@@ -120,6 +132,11 @@ def list_files(workspace_id, directory_id='', cursor=0, limit=40, _scan_budget=2
     data = workspace(workspace_id)
     entries = []
     scanned = 0
+    if directory_id in ('documents:', 'results:') and not any(s['id']+':'==directory_id for s in data['sources']):
+        # Export and delete can race with a refresh of the last item. This
+        # virtual folder is empty, and grants no access to a deleted file.
+        return dict(workspace_id=workspace_id,entries=[],total=0,next_cursor=None,
+                    maxFileMB=preferences()['maxFileMB'],contentIncluded=False,directory_limit_reached=False,scanned=0)
     folder_next = None
     directory_limit_reached = False
     virtual = directory_id.startswith('virtual:')
@@ -141,6 +158,9 @@ def list_files(workspace_id, directory_id='', cursor=0, limit=40, _scan_budget=2
                 entries.append(dict(id=file_id(source), name=Path(source['path']).name, kind=source['kind'], unavailable=True))
     else:
         folder, source = resolve(workspace_id, directory_id)
+        if folder.is_file() and folder.suffix.lower() in ARCHIVES:
+            from workspace_archives import listing
+            return listing(sys.modules[__name__],workspace_id,directory_id,cursor,limit)
         if not folder.is_dir():
             raise ValueError('请选择文件夹。')
         # Enumerate names only. Never parse files or recurse on listing.
@@ -238,6 +258,9 @@ def find_files(workspace_id, query='', extensions=None, max_depth=0, cursor='', 
 
 
 def validated(workspace_id, identifier, expected_revision=None):
+    if identifier.startswith('member:'):
+        from workspace_archives import member
+        return member(sys.modules[__name__],workspace_id,identifier,expected_revision)
     path, source = resolve(workspace_id, identifier)
     if not path.is_file():
         raise ValueError('请选择文件，不能读取整个目录。')
@@ -283,7 +306,9 @@ def decode(data):
 
 def units(path):
     """Yield semantic units. Never evaluates formulas, macros, HTML or links."""
-    ext = path.suffix.lower()
+    ext = ALIASES.get(path.suffix.lower(), path.suffix.lower())
+    if ext in ARCHIVES:
+        raise ValueError('先用 workspace_list 将压缩包的文件 ID 作为 directory_id 列出成员，再读取成员。')
     if ext in TEXT:
         with path.open('rb') as f:
             sample = f.read(4096)
@@ -305,12 +330,28 @@ def units(path):
         with pdfium.PdfDocument(path) as pdf:
             for i in range(len(pdf)):
                 with closing(pdf[i]) as page, closing(page.get_textpage()) as text:
-                    yield f'page {i + 1}', text.get_text_bounded() or '[No extractable text. Use workspace_view for this page with a vision-capable model.]'
+                    yield f'page {i + 1}', text.get_text_bounded().strip() or '[No extractable text. Use workspace_view for this page with a vision-capable model.]'
         return
     if ext in IMAGES:
         from PIL import Image
+        if ext in ('.heic','.heif'):
+            from pi_heif import register_heif_opener
+            register_heif_opener()
         with Image.open(path) as im:
-            yield 'image', f'Image {im.width} × {im.height}; {getattr(im, "n_frames", 1)} frame(s). Use workspace_view to inspect pixels. No OCR has been performed.'
+            frames = getattr(im, 'n_frames', 1)
+            for i in range(frames):
+                yield 'image' if frames == 1 else f'image frame {i+1}', f'Image {im.width} × {im.height}; {frames} frame(s). Use workspace_view to inspect pixels. No OCR has been performed.'
+        return
+    if ext == '.xlsb':
+        import pyxlsb
+        from openpyxl.utils import get_column_letter
+        with checked_zip(path), pyxlsb.open_workbook(str(path)) as book:
+            for name in book.sheets:
+                with book.get_sheet(name) as sheet:
+                    for row in sheet.rows(sparse=True):
+                        values = [f'{get_column_letter(c.c+1)}{c.r+1}={str(c.v)[:4000]}' for c in row if c.v is not None]
+                        if values:
+                            yield f'sheet {name} row {row[0].r+1} [cached values only]', '\t'.join(values)
         return
     if ext in {'.xlsx', '.xlsm'}:
         with checked_zip(path):
@@ -320,10 +361,10 @@ def units(path):
         cached = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
         try:
             for sheet in book:
-                for row, values in zip(sheet.iter_rows(), cached[sheet.title].iter_rows()):
+                for ordinal, (row, values) in enumerate(zip(sheet.iter_rows(), cached[sheet.title].iter_rows()), 1):
                     nonempty = [f'{c.coordinate}={str(c.value)[:4000]}' + (f' [cached value: {values[i].value if values[i].value is not None else "unavailable"}]' if c.data_type == 'f' else '') for i, c in enumerate(row) if c.value is not None]
                     if nonempty:
-                        yield f'sheet {sheet.title} row {row[0].row}', '\t'.join(nonempty)
+                        yield f'sheet {sheet.title} row {ordinal}', '\t'.join(nonempty)
         finally:
             book.close()
             cached.close()
@@ -384,8 +425,18 @@ def units(path):
     if ext in {'.pptx', '.pptm'}:
         with checked_zip(path):
             pass
-        from pptx import Presentation
-        presentation = Presentation(str(path))
+        # Open the OPC package directly. The convenience API rejects native
+        # slide shows and templates based on their presentation content type.
+        from pptx.package import Package
+        from pptx.opc.package import PartFactory
+        from pptx.parts.presentation import PresentationPart
+        for kind in ('presentation', 'slideshow', 'template'):
+            PartFactory.part_type_for[f'application/vnd.ms-powerpoint.{kind}.macroEnabled.main+xml'] = PresentationPart
+            PartFactory.part_type_for[f'application/vnd.openxmlformats-officedocument.presentationml.{kind}.main+xml'] = PresentationPart
+        main = Package.open(str(path)).main_document_part
+        if not isinstance(main, PresentationPart):
+            raise ValueError('未找到有效的 PowerPoint 演示文稿。')
+        presentation = main.presentation
         for i, slide in enumerate(presentation.slides):
             def shape_text(shapes):
                 for shape in shapes:
@@ -473,6 +524,8 @@ def read_file(workspace_id, file_id, start=1, count=3, max_chars=6000, offset=0,
             part = text[begin:begin + max_chars - used]
             end = begin + len(part)
             result.append(dict(unit=index, location=label, offset=begin, text=part, complete=end == len(text)))
+            if path.suffix.lower() in IMAGES or (path.suffix.lower() == '.pdf' and text.startswith('[No extractable text.')):
+                result[-1]['visual'] = True
             used += len(part)
             if end < len(text):
                 following = dict(start=index, offset=end)
@@ -511,10 +564,30 @@ def search_file(workspace_id, file_id, query, start=1, scan_units=200, limit=10,
 
 
 def assets(path):
-    if path.suffix.lower() not in {'.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm'}:
+    if ALIASES.get(path.suffix.lower(), path.suffix.lower()) not in {'.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm'}:
         return []
     with checked_zip(path) as z:
         return [dict(index=i + 1, part=name, kind='image') for i, name in enumerate(sorted(n for n in z.namelist() if '/media/' in n and Path(n).suffix.lower() in IMAGES))]
+
+
+def sheet_outline(path, start, count):
+    """Page by sheet, without materializing the workbook or iterating data rows."""
+    import openpyxl
+    with checked_zip(path):
+        pass
+    result = []
+    with closing(openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)) as book:
+        sheets = book.worksheets
+        for i, sheet in enumerate(sheets[start-1:start-1+count], start):
+            # A producer may omit worksheet dimensions. Do not turn missing
+            # metadata into a guess that the worksheet is empty.
+            rows, cols = sheet.max_row, sheet.max_column
+            bounds = sheet.calculate_dimension() if rows and cols else None
+            row = next(sheet.iter_rows(min_row=1,max_row=1,max_col=min(16,cols or 16),values_only=True), ())
+            result.append(dict(sheet_index=i, sheet=sheet.title, visibility=sheet.sheet_state,
+                               rows=rows, columns=cols, declared_range=bounds,
+                               first_row=[str(v)[:64] if v is not None else None for v in row]))
+        return result, len(sheets)
 
 
 def outline_file(workspace_id, file_id, start=1, count=40, expected_revision=None):
@@ -522,6 +595,17 @@ def outline_file(workspace_id, file_id, start=1, count=40, expected_revision=Non
         raise ValueError('结构分页范围无效。')
     path, stamp = validated(workspace_id, file_id, expected_revision)
     entries, following = [], None
+    if path.suffix.lower() in ('.xlsx', '.xlsm', '.xltx', '.xltm'):
+        entries, sheet_count = sheet_outline(path,start,count)
+        images = assets(path)
+        validated(workspace_id, file_id, stamp)
+        return dict(file_id=file_id,name=path.name,revision=stamp,mode='sheets',sheet_count=sheet_count,
+                    entries=entries,next_start=start+count if start+count<=sheet_count else None,
+                    images=images[start-1:start-1+count],image_count=len(images),
+                    next_image_start=start+count if start+count<=len(images) else None,
+                    note='One entry per sheet. Declared ranges may include formatting or be absent. Row 1 shows up to 16 cells. '
+                         'Use workspace_excel_read for sampled cells and formula checks, import_range for the full range. '
+                         'For a complete row-by-row inspection use workspace_read. Do not page the outline by row.')
     iterator = iter(units(path))
     try:
         for index, (label, text) in enumerate(iterator, 1):
@@ -538,6 +622,40 @@ def outline_file(workspace_id, file_id, start=1, count=40, expected_revision=Non
     return dict(file_id=file_id, name=path.name, revision=stamp, entries=entries, next_start=following,
                 images=images[start - 1:start - 1 + count], image_count=len(images),
                 note='A paged structural preview, not the full document. For embedded images call workspace_view with asset=index. Formula results are cached, not recalculated. Layout is not inferred from text.')
+
+
+def failure_message(exc, *, workspace_id=None, file_id=None, **_):
+    """Classify I/O without exposing exceptions containing local paths."""
+    if isinstance(exc, ValueError):
+        return str(exc)
+    win = getattr(exc, 'winerror', None)
+    if isinstance(exc, PermissionError) and os.name == 'nt' and win is None and workspace_id and file_id and exc.filename:
+        # Python's CRT maps sharing violations and denied access to EACCES.
+        # Confirm only on the same granted path. Never fetch content, follow
+        # a link or request extra privileges to make a failed read succeed.
+        try:
+            import _winapi
+            target, _source = resolve(workspace_id, file_id)
+            if target == Path(exc.filename) and target.is_file():
+                handle = _winapi.CreateFile(str(target), 0x80000000, 7, 0, 3, 0x00200000, 0)
+                _winapi.CloseHandle(handle)
+        except OSError as probe:
+            win = getattr(probe, 'winerror', None)
+        except (ValueError, TypeError, AttributeError, ImportError):
+            pass
+    if win in (32, 33) or isinstance(exc, BlockingIOError):
+        return '[EBUSY] 文件暂时被占用，请稍后只重试此文件。'
+    if isinstance(exc, PermissionError):
+        return '[EACCES] 文件访问权限不足。请检查授权或权限设置。'
+    if isinstance(exc, FileNotFoundError):
+        return '[ENOENT] 找不到文件，请重新列出父目录并核对来源。'
+    if isinstance(exc, OSError) and (exc.errno == 28 or win == 112):
+        return '[ENOSPC] 磁盘空间不足，请先核查保存位置。'
+    if isinstance(exc, TimeoutError):
+        return '[ETIMEDOUT] 读取超时。请缩小范围并核对结果。'
+    if isinstance(exc, OSError) and exc.errno == 5:
+        return '[EIO] 文件读写失败，写入结果需要核对。'
+    return '文件无法解析，可能已移动、加密或损坏。请检查格式、加密状态或缩小读取范围。'
 
 
 def read_batch(workspace_id, requests, max_chars=18000):
@@ -557,16 +675,47 @@ def read_batch(workspace_id, requests, max_chars=18000):
             remaining -= result['chars']
             results.append(result)
         except Exception as exc:
-            message = str(exc) if isinstance(exc, ValueError) else '此文件或读取参数无法解析，请检查格式、加密/损坏状态和范围。其他文件继续处理。'
+            message = failure_message(exc, workspace_id=workspace_id, file_id=request.get('file_id'))
             results.append(dict(file_id=request.get('file_id'), error=message))
     return dict(results=results, chars=max_chars - remaining, budget=max_chars)
 
 
-def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None):
+def region_bounds(region):
+    """Normalized 0..1000 coordinates, same origin for all visual tools."""
+    if region is None:
+        return (0, 0, 1000, 1000)
+    if (not isinstance(region, list) or len(region) != 4 or
+            not all(type(n) is int and 0 <= n <= 1000 for n in region) or
+            region[0] >= region[2] or region[1] >= region[3]):
+        raise ValueError('region 应为 [左,上,右,下]，从左上角起按 0 到 1000 计，右和下应大于左和上。')
+    return tuple(region)
+
+
+def vision_image(original, region=None):
+    """Crop source pixels before downsampling. No disk copy or EXIF metadata."""
+    from PIL import Image
+    left, top, right, bottom = region_bounds(region)
+    w,h = original.size
+    if w*h > 40_000_000:
+        raise ValueError('图片像素过大。')
+    box = (w*left//1000, h*top//1000, (w*right+999)//1000, (h*bottom+999)//1000)
+    im = original.crop(box) if region else original
+    im.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
+    output = io.BytesIO()
+    im.convert('RGB').save(output, format='JPEG', quality=91, optimize=True)
+    return dict(width=im.width, height=im.height, region=[left,top,right,bottom],
+                mimeType='image/jpeg', data=base64.b64encode(output.getvalue()).decode())
+
+
+def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None, region=None):
     if type(page) is not int or page < 1:
         raise ValueError('页码从 1 开始。')
+    left,top,right,bottom = region_bounds(region)
     path, stamp = validated(workspace_id, file_id, expected_revision)
     from PIL import Image, ImageOps
+    if path.suffix.lower() in ('.heic','.heif') or asset:
+        from pi_heif import register_heif_opener
+        register_heif_opener()
     Image.MAX_IMAGE_PIXELS = 40_000_000
     if type(asset) is not int or asset < 0:
         raise ValueError('图片编号无效。')
@@ -579,18 +728,24 @@ def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None):
         with Image.open(io.BytesIO(data)) as original:
             if original.width * original.height > 40_000_000:
                 raise ValueError('内嵌图片像素过大，请缩小。')
-            original.thumbnail((1568, 1568))
-            im = ImageOps.exif_transpose(original).convert('RGB')
+            result = vision_image(ImageOps.exif_transpose(original), region)
     elif path.suffix.lower() == '.pdf':
         import pypdfium2 as pdfium
         with pdfium.PdfDocument(path) as pdf:
             if page > len(pdf):
                 raise ValueError('页码超出 PDF 范围。')
             with closing(pdf[page - 1]) as p:
-                scale = min(2, 1568 / max(p.get_size()))
-                bitmap = p.render(scale=scale)
+                w,h = p.get_size()
+                if not (0<w<=100000 and 0<h<=100000):
+                    raise ValueError('PDF 页面尺寸无效。')
+                scale = min(12 if region else 2, 1568 / max(w*(right-left)/1000, h*(bottom-top)/1000))
+                # PDFium uses margins in page units (bottom origin). Cropping
+                # in the renderer bounds memory even for a tiny detail.
+                crop = (w*left/1000,h*(1000-bottom)/1000,w*(1000-right)/1000,h*top/1000)
+                bitmap = p.render(scale=scale,crop=crop)
                 try:
-                    im = bitmap.to_pil().copy()
+                    result = vision_image(bitmap.to_pil().copy())
+                    result['region'] = [left,top,right,bottom]
                 finally:
                     bitmap.close()
     elif path.suffix.lower() in IMAGES:
@@ -600,37 +755,58 @@ def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None):
             if page > getattr(original, 'n_frames', 1):
                 raise ValueError('图片帧号超出范围。')
             original.seek(page - 1)
-            original.thumbnail((1568, 1568))
-            im = ImageOps.exif_transpose(original).convert('RGB')
+            result = vision_image(ImageOps.exif_transpose(original), region)
     else:
         raise ValueError('视觉读取支持 PDF 和图片。Office 图表或版式请先导出 PDF。')
-    im.thumbnail((1568, 1568))
-    output = io.BytesIO()
-    im.convert('RGB').save(output, format='JPEG', quality=85, optimize=True)
     validated(workspace_id, file_id, stamp)
-    return dict(file_id=file_id, name=path.name, page=page, asset=asset, revision=stamp, width=im.width, height=im.height,
-                mimeType='image/jpeg', data=base64.b64encode(output.getvalue()).decode())
+    return dict(file_id=file_id, name=path.name, page=page, asset=asset, revision=stamp, **result)
 
 
-OPERATIONS = {'list': list_files, 'find': find_files, 'read': read_file, 'search': search_file, 'view': view_file, 'outline': outline_file, 'batch': read_batch}
+def verify_task(workspace_id, sources):
+    """Only validate existing grants/metadata; never re-extract a document."""
+    changed = []
+    for source in sources:
+        try:
+            if source['id'].startswith('member:'):
+                from workspace_archives import member
+                member(sys.modules[__name__],workspace_id,source['id'],source['revision'],check_only=True)
+            else:
+                validated(workspace_id, source['id'], source['revision'])
+        except (OSError, ValueError):
+            changed.append(source['label'])
+    return changed
+
+
+OPERATIONS = {'list': list_files, 'find': find_files, 'read': read_file, 'search': search_file, 'view': view_file, 'outline': outline_file, 'batch': read_batch, 'verify_task': verify_task}
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stdin.reconfigure(encoding='utf-8')
+    publication = {}
     try:
         request = json.load(sys.stdin)
         if request['operation'] == 'embedded':
             from embedded_files import process
             result = process(**request['arguments'])
+        elif request['operation'] == 'artifact':
+            from workspace_artifacts import artifact
+            result = artifact(**request['arguments'])
         elif request['operation'] == 'analyze':
             from workspace_analysis import analyze
-            result = analyze(**request['arguments'])
+            publication['phase'] = 'before_commit'
+            result = analyze(**request['arguments'], _publication=publication)
         elif request['operation'] in ('excel_info', 'excel_read', 'excel_edit'):
             import workspace_excel
-            result = getattr(workspace_excel, request['operation'][6:])(**request['arguments'])
+            if request['operation'] == 'excel_edit':
+                publication['phase'] = 'before_commit'
+                result = workspace_excel.edit(**request['arguments'], _publication=publication)
+            else:
+                result = getattr(workspace_excel, request['operation'][6:])(**request['arguments'])
         else:
             result = OPERATIONS[request['operation']](**request['arguments'])
         print(json.dumps({'result': result}, ensure_ascii=False))
     except Exception as exc:
-        message = str(exc) if isinstance(exc, ValueError) else '文件无法解析，可能已移动、加密或损坏。请检查格式或另存为 PDF / DOCX 后重试。'
-        print(json.dumps({'error': message, 'errorType': type(exc).__name__}, ensure_ascii=False))
+        args = request.get('arguments') if isinstance(locals().get('request'), dict) else None
+        message = failure_message(exc, workspace_id=args.get('workspace_id') if isinstance(args, dict) else None,
+                                  file_id=args.get('file_id') if isinstance(args, dict) else None)
+        print(json.dumps({'error': message, 'errorType': type(exc).__name__, **publication}, ensure_ascii=False))
         sys.exit(1)

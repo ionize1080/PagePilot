@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 session = json.loads((ROOT / '.temp/workspace-tests/session.json').read_text())
 key = Path(sys.argv[1]).read_text(encoding='utf-8-sig').strip()
 assert key.startswith('sk-') and '\n' not in key
-MODEL = 'qwen3.7-plus'
+MODEL = 'qwen3.8-flash'
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 client = WorkspaceClient(ROOT / 'dist', session['store'])
 report = dict(model=MODEL, calls=[], cases=[], keyPersisted=False)

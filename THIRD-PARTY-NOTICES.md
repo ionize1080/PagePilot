@@ -6,6 +6,7 @@ PagePilot is distributed under GPL-3.0. This distribution includes the following
 * **word-mcp-live 1.6.21**, Yüce Karapazar and GongRzhe, MIT. Exact vendored source and license: `vendor/word-mcp-live`. Built upon GongRzhe/Office-Word-MCP-Server. Attribution does not imply endorsement.
 * **Electron 44.7.0**, Electron contributors, MIT and Chromium third-party licenses. Preserve `Browser/LICENSE*` and `Browser/LICENSES.chromium.html`.
 * **Python 3.12.10**, Python Software Foundation. Preserve `Python/LICENSE.txt`.
+* **pyxlsb 1.0.10**, William Turner, LGPL-3.0-or-later. Unmodified Python source and license are included in the portable runtime for XLSB cached-value reads.
 * Python dependencies are locked in `requirements-lock.txt`; distribution metadata and licenses remain in `Python/Lib/site-packages/*.dist-info`.
 * Microsoft Office interop metadata is embedded from the build-selected PIA and Extensibility reference assembly. Version 0.4.8 was compiled with the locally available Office 15 PIA; the base API target remains Word 14. Office itself and the .NET Framework are not bundled. Microsoft Word must be separately licensed.
 * **pypdfium2 5.15.2**, BSD-3-Clause / Apache-2.0, with bundled **PDFium** and its third-party dependencies. Preserve the entire `Python/Lib/site-packages/pypdfium2-5.15.2.dist-info/licenses` tree, including `BUILD_LICENSES/pdfium.txt` and the dependency licenses. See [upstream distribution guidance](https://pypdfium2.readthedocs.io/en/stable/readme.html#licensing).
@@ -13,4 +14,6 @@ PagePilot is distributed under GPL-3.0. This distribution includes the following
 
 Upstream downloads: https://github.com/chatboxai/chatbox/releases/tag/v1.20.3 , https://github.com/ykarapazar/word-mcp-live , https://www.python.org/downloads/release/python-31210/ , https://github.com/electron/electron/releases/tag/v44.7.0 .
 
-* **GridPilot** (ionize1080/GridPilot): the icon drawing approach, owned Electron window docking and composer approval interaction were adapted from the user-requested reference project. PagePilot supplies its own document/search/bookmark/gear artwork and Word integration.
+* **GridPilot** (ionize1080/GridPilot) informed the icon drawing approach, owned Electron window docking and composer approval interaction. PagePilot supplies its own document/search/bookmark/gear artwork and Word integration.
+* **pi-heif 1.4.0** provides HEIF decoding. The Python wrapper is BSD-3-Clause. The Windows wheel includes LGPL libraries. Keep its binaries and the complete `pi_heif-1.4.0.dist-info/licenses` directory with its notices, versions and corresponding source links. See [pi-heif](https://github.com/bigcat88/pillow_heif).
+* Archive formats other than ZIP use available [libarchive](https://github.com/libarchive/libarchive) interfaces in the Windows system library. PagePilot does not bundle that DLL.

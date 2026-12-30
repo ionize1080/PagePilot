@@ -20,7 +20,21 @@ patch('dist/renderer/js/index.TlLbGKvw.js','maxContextMessageCount:nu.maxContext
 patch('dist/renderer/js/InputBox.DH3jG147.js','rr.knowledgeBase&&!M&&o.jsx(Bo,{currentKnowledgeBaseId:de?.id,onSelect:nn,','o.jsx("span",{id:"pagepilot-toolbar-slot"}),rr.knowledgeBase&&!M&&o.jsx(Bo,{currentKnowledgeBaseId:de?.id,onSelect:nn,');
 const renderer=path.join(native,'dist/renderer/js/index.TlLbGKvw.js');
 const injection=`
-window.addEventListener('pagepilot:sidebar',()=>uiStore.getState().setShowSidebar(false));
+// Keep the conversation visible when Word docks a previously wide Chatbox.
+// Remember the independent window's navigation preference across the resize.
+let ppDocked=false,ppWideNav;
+function pagepilotDock(){
+ const docked=document.documentElement.dataset.ppMode==='sidebar';
+ if(docked===ppDocked)return;
+ ppDocked=docked;
+ if(docked){
+  ppWideNav=uiStore.getState().showSidebar;
+  uiStore.getState().setShowSidebar(false);
+  requestAnimationFrame(()=>{if(ppDocked)uiStore.getState().setShowSidebar(false);});
+ }else if(ppWideNav!==undefined)uiStore.getState().setShowSidebar(ppWideNav);
+}
+new MutationObserver(pagepilotDock).observe(document.documentElement,{attributes:true,attributeFilter:['data-pp-mode']});
+pagepilotDock();
 const pagepilotContexts=new Map();
 window.pagepilotExpand=messages=>{
  const latest=[...messages].reverse().find(m=>m.role==='user');
@@ -30,13 +44,13 @@ window.pagepilotExpand=messages=>{
  return messages.map(m=>m===latest?{...m,contentParts:[...m.contentParts,{type:'text',text:instructions}]}:m);
 };
 window.pagepilotCapture=async message=>{
- const c=await window.pagepilot.context();
+ let c;
+ try{c=await pagepilotSession.local(()=>window.pagepilot.context());}
+ catch{message={...message,pagepilotUnbound:true};}
+ const missing=await pagepilotSession.available(()=>mcpController.getAvailableTools(),!!c);
+ if(message.pagepilotUnbound)missing.push('Word');
+ if(missing.length)message={...message,pagepilotMissing:missing};
  if(!c)return message;
- const start=Date.now();
- while(!Object.keys(mcpController.getAvailableTools()).some(n=>n.includes('pagepilot_context'))){
-  if(Date.now()-start>30000)throw Error('PagePilot Word 工具尚未连接，请在 MCP 设置中检查服务。');
-  await new Promise(r=>setTimeout(r,200));
- }
  pagepilotContexts.set(message.id,c);if(pagepilotContexts.size>30)pagepilotContexts.delete(pagepilotContexts.keys().next().value);
  return {...message,contentParts:[...message.contentParts,{type:'text',text:'\\n\\n📎 Word：'+c.name}]};
 };
@@ -44,6 +58,7 @@ window.pagepilotCapture=async message=>{
 let old=hash(renderer);fs.appendFileSync(renderer,injection);changes.push({file:'dist/renderer/js/index.TlLbGKvw.js',beforeSha256:old,afterSha256:hash(renderer),append:injection});
 require('./patch-history.cjs').apply(patch,(rel,text)=>{const p=path.join(native,rel),before=hash(p);fs.appendFileSync(p,text);changes.push({file:rel,beforeSha256:before,afterSha256:hash(p),append:text});});
 require('./patch-workspace.cjs').apply(patch,(rel,text)=>{const p=path.join(native,rel),before=hash(p);fs.appendFileSync(p,text);changes.push({file:rel,beforeSha256:before,afterSha256:hash(p),append:text});});
+require('./patch-agent.cjs').apply(patch,(rel,text)=>{const p=path.join(native,rel),before=hash(p);fs.appendFileSync(p,text);changes.push({file:rel,beforeSha256:before,afterSha256:hash(p),append:text});});
 const preload=path.join(native,'dist/preload/index.js');old=hash(preload);fs.appendFileSync(preload,'\n'+fs.readFileSync(path.join(__dirname,'preload.cjs'),'utf8'));changes.push({file:'dist/preload/index.js',beforeSha256:old,afterSha256:hash(preload),appendFile:'chatbox/preload.cjs'});
 fs.copyFileSync(path.join(__dirname,'bootstrap.cjs'),path.join(out,'bootstrap.cjs'));
 for(const name of ['network-identity.cjs','settings-preload.cjs','settings-entry.cjs','host.cjs','event-log.cjs','settings.html','settings.js','workspace-main.cjs'])fs.copyFileSync(path.join(__dirname,name),path.join(out,name));

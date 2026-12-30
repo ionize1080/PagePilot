@@ -24,21 +24,18 @@ function apply(patch, append) {
     'constructedMessage:await window.pagepilotCapture(await window.pagepilotCaptureWorkspace(E.message)),needGenerating:s,');
   // Bind the captured draft before navigation unmounts the home workspace UI.
   patch('dist/renderer/js/index.BVHwD0Ys.js', 'ze(j.id),Ne(j.id,{newUserMsg:s,',
-    'await window.pagepilotFiles.adopt("new",j.id,s.pagepilotWorkspace?.workspace_id),ze(j.id),Ne(j.id,{newUserMsg:s,');
+    'await window.pagepilotAdoptWorkspace(j.id,s.pagepilotWorkspace?.workspace_id),ze(j.id),await Ne(j.id,{newUserMsg:s,');
   patch(renderer, 'ku=window.pagepilotExpand(ku);', 'ku=window.pagepilotExpandWorkspace(window.pagepilotExpand(ku));');
   patch(renderer, 'try{return await iu?.(su,lu)}catch(cu){throw cu}', 'try{const result=await iu?.(su,lu);if(["workspace_analyze","workspace_excel_edit"].includes(nu))window.dispatchEvent(new Event("pagepilot:files"));return result}catch(cu){throw cu}');
   append('dist/preload/index.js', '\n' + fs.readFileSync(path.join(__dirname, 'workspace-preload.cjs'), 'utf8'));
   append(renderer, `
 window.pagepilotWorkspaceSession=()=>{const p=router.state.location.pathname;return p.startsWith('/session/')?decodeURIComponent(p.split('/')[2]):'new';};
 router.subscribe('onResolved',()=>window.dispatchEvent(new Event('pagepilot:session')));
+window.pagepilotAdoptWorkspace=(session,id)=>pagepilotSession.local(()=>window.pagepilotFiles.adopt('new',session,id));
 window.pagepilotCaptureWorkspace=async message=>{
- const c=await window.pagepilotFiles.context(window.pagepilotWorkspaceSession());
-
- const start=Date.now();
- while(!Object.keys(mcpController.getAvailableTools()).some(n=>n.endsWith('__workspace_list'))){
-  if(Date.now()-start>30000)throw Error('参考工作区工具尚未连接，请在 MCP 设置中检查 PagePilot Workspace。');
-  await new Promise(r=>setTimeout(r,200));
- }
+ const session=window.pagepilotWorkspaceSession();
+ const c=await pagepilotSession.local(()=>window.pagepilotFiles.context(session));
+ if(session!==window.pagepilotWorkspaceSession())throw Error('对话已切换，请在原对话中重新发送。');
  return {...message,pagepilotWorkspace:c};
 };
 window.pagepilotExpandWorkspace=messages=>{
@@ -55,9 +52,9 @@ async function pagepilotPreprocessFile(file){
   const ref=r.added[0];
   const content='[Local reference; content has not been read] '+JSON.stringify({workspace_id:r.workspace_id,file_id:ref.id,name:ref.name})+'\\nUse workspace_read / workspace_search / workspace_view to inspect only needed content. Do not claim this file has already been parsed.';
   const storageKey='pagepilot-reference-'+r.workspace_id+'-'+ref.id;
-  await storage$1.setBlob(storageKey,content);
+  await pagepilotSession.local(()=>storage$1.setBlob(storageKey,content));
   const tokenCountMap={[TOKEN_CACHE_KEYS.default]:estimateTokens(content)};
-  await storage$1.setItem(storageKey+'_tokenMap',tokenCountMap);
+  await pagepilotSession.local(()=>storage$1.setItem(storageKey+'_tokenMap',tokenCountMap)).catch(()=>{});
   return {file,content,storageKey,tokenCountMap,lineCount:2,byteLength:new TextEncoder().encode(content).length};
  }catch(error){return {file,content:'',storageKey:'',error:error.message};}
 }

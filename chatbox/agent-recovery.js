@@ -1,0 +1,233 @@
+// Failure boundaries for a single run. Classification never grants permission
+// to execute a tool. Only callers holding a replay-safe operation opt in.
+const pagepilotRecovery=(()=>{
+  const advice={
+    busy:'文件暂时被占用。稍后只重试该项，可先处理其他来源。',
+    io:'本地读写中断。核对文件和已保存的片段，暂时跳过失效的来源。不要重放未经确认的写入。',
+    network:'连接暂时中断。先核对已完成项，避免重复操作。',
+    throttle:'服务繁忙或限流，稍后再试。不要并发重发同一请求。',
+    access:'权限、密钥或配额不足。不要绕过授权，继续处理可访问的来源。',
+    source:'来源不可用。重新列出父目录并核对编号，不要猜测路径或替换原件。',
+    changed:'文档、授权或版本已变化。重新读取核对，不沿用旧定位或混用版本。',
+    format:'格式或内容无法解析。换用兼容的只读工具或缩小范围，仍失败则标记缺口。',
+    vision:'当前模型不能查看图片。只使用可验证的文字层，明确列出仍需识别的页码。',
+    input:'核对工具参数、文件编号、工作表名称和范围，再采用不同参数或工具。',
+    space:'本机存储空间不足。保留原件和已有结果，不自动删除文件。',
+    uncertain:'写入结果未确认。不要重复提交，先只读核对目标和回执。',
+    canceled:'操作已取消或未批准，不要重复发起。',
+    unknown:'核查目标和上次结果。换一种可验证的方法，保留失败项并继续独立工作。'
+  };
+  function clean(error){
+    return String(error?.message||error||'操作失败').slice(0,1500)
+      .replace(/(?:Bearer\s+|(?:api[_-]?key|authorization)\s*[:=]\s*)\S+|sk-[\w-]{8,}/ig,'[已隐藏]')
+      .replace(/(https?:\/\/[^\s?#]+)[?#]\S+/gi,'$1').replace(/\s+/g,' ').slice(0,360);
+  }
+  function classify(error){
+    const list=[];
+    for(let e=error;e&&list.length<5&&!list.includes(e);e=e.cause||e.lastError||e.originalError)list.push(e);
+    const msg=list.map(e=>[e.name,e.code,clean(e)].join(' ')).join(' ');
+    const code=Number(list.map(e=>e.statusCode??e.status??e.response?.status).find(c=>Number.isInteger(Number(c)))||
+      msg.match(/(?:HTTP(?: status)?|status(?: code)?|ApiError)[\s:=(]+([45]\d\d)\b/i)?.[1]);
+    if(/AbortError|epipe.*cancel|cancelled by user|拒绝操作|未批准|取消操作|已取消/i.test(msg))return 'canceled';
+    if([401,402,403].includes(code)||/quota.*exceed|insufficient[_ ](?:balance|quota)|invalid.api.key|额度不足|余额不足|超出配额|授权不足/i.test(msg))return 'access';
+    if(/ENOSPC|disk (?:is )?full|磁盘空间/i.test(msg))return 'space';
+    if(/\bEIO\b|I\/O (?:device )?error|input\/output error|WinError 1117\b|设备错误|磁盘读写失败/i.test(msg))return 'io';
+    if(/版本.*(?:不一致|变化|失效)|文档已切换|工作区.*变|快照.*变|revision mismatch|stale.revision|source has changed/i.test(msg))return 'changed';
+    if(/视觉模型|不支持视觉|不支持图片|vision unavailable|image input.*unsupported/i.test(msg))return 'vision';
+    if([429,503,529].includes(code)||/rate.limit|too many requests|overloaded|限流|服务繁忙/i.test(msg))return 'throttle';
+    if(/EBUSY|EAGAIN|ETXTBSY|SQLITE_BUSY|database (?:table )?is locked|sharing violation|WinError (32|33)\b|file.+in use|used by another process|RPC_E_CALL_REJECTED|RPC_E_SERVERCALL_RETRYLATER|0x80010(?:001|10a)|-2147418111|-2147417846|另一个程序|被占用|正由其他|暂时锁定|应用程序正忙/i.test(msg))return 'busy';
+    if(/[Ee](?:ACCES|PERM)\b|permission denied|access denied|拒绝访问|无权|权限不足|未授权/i.test(msg))return 'access';
+    if(/ENOENT|FileNotFound|no such file|找不到文件|路径不存在|文件不存在|找不到资料|文件已移除/i.test(msg))return 'source';
+    if([408,425,500,502,504].includes(code)||/ECONN(?:RESET|REFUSED|ABORTED)|EPIPE|ENETUNREACH|EAI_AGAIN|ETIMEDOUT|UND_ERR_|socket hang up|timed? ?out|network error|NetworkError|fetch failed|failed to fetch|connection (?:closed|lost|reset)|broken pipe|disconnected|premature close|超时|连接已关闭|连接断开|流提前结束|网络连接失败|本地缓存进程已退出/i.test(msg))return 'network';
+    if(/BadZipFile|not a zip|corrupt|encrypted|password|加密|密码保护|损坏|无法解析|不支持.*格式/i.test(msg))return 'format';
+    if([400,422].includes(code)||/invalid|参数|validation|range|工作表|字段|应为|无效|必须|must be\b|not found|不存在|未找到|本批次未保存|unavailable tool/i.test(msg))return 'input';
+    return 'unknown';
+  }
+  const transient=type=>['network','throttle','busy','io'].includes(type);
+  function delayFor(error,type,attempt,now=Date.now()){
+    const h=error?.responseHeaders||error?.headers||error?.response?.headers;
+    const get=k=>h?.get?.(k)??h?.[k]??h?.[k==='retry-after'?'Retry-After':'Retry-After-Ms'];
+    const ms=get('retry-after-ms'), seconds=get('retry-after');
+    const suggested=ms!=null?Number(ms):seconds!=null?(Number.isFinite(Number(seconds))?Number(seconds)*1000:Date.parse(seconds)-now):0;
+    const base=type==='busy'?160:type==='throttle'?1500:550;
+    return Math.ceil(Math.max((base*(2**attempt))*(.85+Math.random()*.3),Number.isFinite(suggested)?suggested:0));
+  }
+  function sleep(ms,signal){
+    signal.throwIfAborted();
+    return new Promise((resolve,reject)=>{
+      const stop=()=>{clearTimeout(timer);reject(signal.reason);};
+      const timer=setTimeout(()=>{signal.removeEventListener('abort',stop);resolve();},ms);
+      signal.addEventListener('abort',stop,{once:true});
+    });
+  }
+  function create(run,wait=sleep){
+    const {state,signal}=run;
+    const summary=state.recovery||={retries:0,recovered:0,exhausted:0,events:[]};
+    const circuit={until:0,outages:0};
+    let retries=0;
+    function note(scope,type,outcome,ms=0){
+      const event={step:state.steps+1,scope:String(scope).slice(0,60),type,outcome,ms};
+      if(outcome==='retry')summary.retries++;
+      if(outcome==='recovered')summary.recovered++;
+      if(outcome==='exhausted')summary.exhausted++;
+      summary.events.push(event);
+      if(summary.events.length>32)summary.events.shift();
+      run.update(0);
+    }
+    // All workers share a cooldown. Quota and login failures are terminal
+    // for a worker wave so a bad credential cannot generate hundreds of calls.
+    async function ready(scope){
+      signal.throwIfAborted();
+      if(run.fatal)throw run.fatal;
+      if(scope==='worker'&&(circuit.outages>=3||circuit.until-Date.now()>30000))
+        throw Error('服务连续不可用，保留未完成项，稍后按原批次编号继续。');
+      const delay=circuit.until-Date.now();
+      if(delay>30000)throw Error('服务限流要求等待较长时间，已保留进度。');
+      if(delay>0)await wait(delay,signal);
+      signal.throwIfAborted();
+    }
+    async function retry(error,scope,attempt,provider=false){
+      signal.throwIfAborted();
+      if(run.fatal)return false;
+      const type=classify(error);
+      if(provider&&type==='access')circuit.outages=3;
+      if(!transient(type))return false;
+      const ms=delayFor(error,type,attempt);
+      if(provider&&type==='throttle')circuit.until=Math.max(circuit.until,Date.now()+ms);
+      if(attempt>=2||ms>30000||retries>=32||(scope==='worker'&&circuit.outages>=3)){
+        if(provider)circuit.outages++;
+        note(scope,type,'exhausted');
+        return false;
+      }
+      retries++;
+      note(scope,type,'retry',ms);
+      await wait(ms,signal);
+      signal.throwIfAborted();
+      return !run.fatal;
+    }
+    function success(scope,attempt,provider=false){
+      if(provider)circuit.outages=0;
+      if(attempt)note(scope,'ok','recovered');
+    }
+    // This function must never receive a Word write, approval, publication,
+    // arbitrary external MCP action or mutable Excel operation.
+    async function safe(scope,work,provider=false){
+      let attempt=0;
+      for(;;){
+        signal.throwIfAborted();
+        if(provider)await ready(scope);
+        try{
+          const value=await work();
+          success(scope,attempt,provider);
+          return value;
+        }catch(error){
+          if(!await retry(error,scope,attempt,provider))throw error;
+          attempt++;
+        }
+      }
+    }
+    return {safe,retry,success,ready,note};
+  }
+  function hint(error,pending=false,tool=''){
+    const type=pending?'uncertain':classify(error);
+    const alias=clean(error).match(/unavailable tool ['"]mcp__pagepilot_(?:word|workspace)__(agent_\w+)['"]/i);
+    if(!pending&&alias){
+      const local=alias[1].match(/^agent_(?:tools|note|memory|tasks|batch|research|publish|insert)(?:_|$)/)?.[0].replace(/_$/,'');
+      return {type,message:'工具名无效',next:'在当前清单核对 '+(local||'agent_tools')+'，本地 agent 工具没有 MCP 前缀。检查参数类型和写入状态后再调用。'};
+    }
+    const message=clean(error),name=tool.split('__').at(-1);
+    let next=advice[type];
+    if(!pending&&['input','source','format','unknown'].includes(type)){
+      if(type==='format')
+        next+=' 若属于损坏、缺失或加密的原件，检查其他已授权材料、签署版本或备份，交叉验证并注明缺口。避免对同一原件反复切换同类解析工具。';
+      else if(name==='workspace_analyze')
+        next+=' 检查实际表头，metrics 每项都需要 op 和已有的 column，包括计数。只需要回读时用 workspace_excel_read，避免新建重复底稿。';
+      else if(/^workspace_excel/.test(name))
+        next+=' 先用 workspace_excel_info 检查文件版本与工作表，再用 workspace_excel_read 小范围核对名称、维度和公式。若整批未保存，修正失败的那一项再提交。';
+      else if(name==='agent_publish'||name==='agent_batch'||name==='agent_tasks')
+        next+=' 用 agent_memory 查询 jobs 或 batch:名称 的未完成项。只补齐缺项，必要时用新批次和 from_batch 修正范围。';
+      else if(/^workspace_/.test(name))
+        next+=' 用 workspace_list 或 workspace_find 核实目录和编号，改用 outline、search 或更小的分页。勿猜测连续编号。';
+      else if(/^pagepilot_/.test(name))
+        next+=' 核实 pagepilot_capabilities 和 pagepilot_context，必要时重新定位。先验证先前写入，勿重复修改。';
+    }
+    return {type,message,next};
+  }
+  // Distinguish a provider stop from task completion. Keep only bounded
+  // signatures, never full transcripts or private reasoning in the controller.
+  function continuation(run){
+    const s=run.state;
+    let empty=0,repairs=0,interrupted=0,lastProgress='',failed=[],tails=[];
+    const record=(type,outcome)=>run.recovery.note('continuation',type,outcome);
+    function reset(){
+      empty=repairs=interrupted=0;lastProgress='';failed=[];tails=[];
+    }
+    function observe(errors){
+      const progress=[s.segments,s.outputs.length,s.jobs.reduce((n,j)=>n+j.count,0),
+        s.actions.filter(a=>a.status==='saved'||a.status==='completed').length].join('/');
+      if(progress!==lastProgress){repairs=0;lastProgress=progress;}
+      failed=errors.slice(-5);
+      empty=0;tails=[];
+    }
+    function decide({reason,text,measured,media=false,interruption=false,unpaired=false}){
+      const halt=message=>({pause:message});
+      if(s.pending)return halt(advice.uncertain);
+      if(['content-filter','content_filter','safety','blocked','refusal'].includes(reason))
+        return halt('服务商限制了本轮输出。已保留进度，未自动重发。');
+      if(['cancelled','canceled','abort','aborted'].includes(reason))return halt(advice.canceled);
+      if(interruption&&interrupted++>=2)return halt('输出多次中断，已保留当前内容。');
+      const body=(text||'').trim();
+      if(body&&!unpaired&&(reason==='length'||interruption)){
+        const tail=body.slice(-240);
+        if(tails.includes(tail))return halt('后续输出与先前内容重复，已暂停以避免重复生成。');
+        tails=[...tails.slice(-7),tail];empty=0;
+        record('length','continue');
+        return {next:'Continue exactly where the last response ended. Do not repeat any text, already applied actions or unconfirmed writes. If the answer would be very long, save verified sections and assemble them using the available local tools.'};
+      }
+      if(unpaired||(!body&&!media&&(measured||['length','error','tool-calls'].includes(reason)))){
+        if(++empty>2)return halt('连续未收到可用正文或完整工具回执。已保留进度。');
+        record('incomplete','redirect');
+        return {drop:true,next:unpaired?
+          'The previous tool exchange was incomplete. Its result is not verified. Inspect existing receipts with agent_memory index. Never resend edits or assume success. Use a smaller, valid read-only call or a different method.':
+          'The previous step produced no usable answer. Try a smaller read-only operation, inspect your saved progress or give a concise verified answer. Avoid repeating the previous request. No edits may be replayed.'};
+      }
+      const unfinished=s.jobs.filter(j=>j.status!=='done');
+      const prohibited=['canceled','access','uncertain','space','changed','vision','throttle'];
+      const retryable=failed.length&&failed.some(f=>!prohibited.includes(f.type));
+      const open=unfinished.filter(j=>j.status!=='blocked'||!prohibited.includes(classify(j.error)));
+      if(measured&&!media&&(open.length||retryable)&&!failed.some(f=>prohibited.includes(f.type))&&repairs<(open.length?2:1)){
+        // Give the coordinator a chance to correct its plan. It may choose a
+        // different tool, report a real limitation or ask a necessary question.
+        repairs++;
+        record('unfinished','redirect');
+        return {next:'Before ending, review the unresolved work. '+(open.length?
+          open.length+' delegated items unfinished. Inspect agent_memory jobs or batch:name. Resume only missing work and recheck coverage. ':
+          'The preceding tool operation failed. Consult its result and consider a different valid method. ')+
+          'Continue authorized independent work if feasible. Never repeat a refused or uncertain edit, bypass a permission, or guess missing data. If blocked or intentionally superseded, give the concrete gap without repeating your previous answer.',review:true};
+      }
+      if(unfinished.length)return halt(unfinished.length+' 个子任务未完成，请在长任务面板复核。');
+      if(['error','length','tool-calls'].includes(reason))return halt('本轮输出不完整，已保留进度。');
+      return {};
+    }
+    return {decide,reset,observe};
+  }
+  // Preserve the exact SDK messages if the stream disconnects after the
+  // step callback and before the final finish event. Never fabricate pairs.
+  function completeStep(step){
+    const messages=step?.response?.messages;
+    if(!Array.isArray(messages)||step.finishReason!=='tool-calls')return false;
+    const calls=new Map(),seen=new Set();
+    for(const m of messages)for(const p of Array.isArray(m.content)?m.content:[]){
+      if(p.type==='tool-call'){
+        if(m.role!=='assistant'||!p.toolCallId||!p.toolName||calls.has(p.toolCallId))return false;
+        calls.set(p.toolCallId,p.toolName);
+      }
+      if(p.type==='tool-result'){
+        if(m.role!=='tool'||!calls.has(p.toolCallId)||calls.get(p.toolCallId)!==p.toolName||!p.output||seen.has(p.toolCallId))return false;
+        seen.add(p.toolCallId);
+      }
+    }
+    return calls.size>0&&calls.size===seen.size;
+  }
+  return {create,clean,classify,transient,hint,completeStep,delayFor,continuation};
+})();

@@ -5,7 +5,7 @@ creates native PivotTables/charts and uses Excel for workbook calculation. It ne
 attaches to the user's Excel instance or saves an input file in place.
 """
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import gc
 import hashlib
 import json
@@ -22,7 +22,12 @@ import workspace_files as files
 
 MAX_CELLS, MAX_ROWS, MAX_COLUMNS = 2000000, 100001, 200
 LEGACY_FUNCTIONS = set('SUM SUMIF SUMIFS SUMPRODUCT COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS AVERAGE AVERAGEIF AVERAGEIFS MIN MAX MEDIAN MODE STDEV STDEVP VAR VARP STDEV.S STDEV.P VAR.S VAR.P PERCENTILE QUARTILE PERCENTILE.INC QUARTILE.INC CORREL COVAR SLOPE INTERCEPT RSQ RANK RANK.EQ LARGE SMALL IF IFERROR AND OR NOT TRUE FALSE ABS ROUND ROUNDUP ROUNDDOWN INT MOD POWER SQRT LOG LN EXP SIGN SUBTOTAL AGGREGATE VLOOKUP HLOOKUP INDEX MATCH CHOOSE OFFSET ROW ROWS COLUMN COLUMNS ADDRESS INDIRECT LEFT RIGHT MID LEN TRIM CLEAN UPPER LOWER PROPER CONCATENATE TEXT VALUE SUBSTITUTE REPLACE FIND SEARCH EXACT DATE YEAR MONTH DAY TODAY NOW TIME HOUR MINUTE SECOND WEEKDAY WEEKNUM EDATE EOMONTH DATEDIF DAYS360 NETWORKDAYS WORKDAY ISBLANK ISNUMBER ISTEXT ISERROR ISNA NA N PV FV PMT NPV IRR SUMSQ PRODUCT'.split())
+LEGACY_FUNCTIONS.update('SUMXMY2 SUMX2MY2 SUMX2PY2 FREQUENCY FORECAST TREND GROWTH LINEST LOGEST COVARIANCE.P COVARIANCE.S PEARSON STEYX CONFIDENCE.NORM T.TEST NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV PERCENTRANK.INC PERCENTILE.EXC QUARTILE.EXC GEOMEAN HARMEAN TRIMMEAN DEVSQ SKEW KURT XIRR XNPV RATE NPER IPMT PPMT MIRR IRR SLN DB DDB EVEN ODD CEILING FLOOR MROUND TRUNC LN LOG10 SQRTPI RAND RANDBETWEEN MMULT TRANSPOSE MINVERSE MDETERM REPT CHAR CODE PROPER REPLACE SUBSTITUTE GETPIVOTDATA WORKDAY.INTL NETWORKDAYS.INTL DATEVALUE TIMEVALUE YEARFRAC WEEKDAY TIME DAYS360 ERROR.TYPE ISLOGICAL ISNONTEXT ISREF TYPE LOOKUP'.split())
 MODERN_PROBES = {
+    'NUMBERVALUE': 'NUMBERVALUE("1")', 'IFNA': 'IFNA(NA(),1)', 'MAXIFS': 'MAXIFS(A1:A2,A1:A2,">0")',
+    'MINIFS': 'MINIFS(A1:A2,A1:A2,">0")', 'CONCAT': 'CONCAT("a","b")', 'DAYS': 'DAYS(2,1)',
+    'ISFORMULA': 'ISFORMULA(A1)', 'FORECAST.LINEAR': 'FORECAST.LINEAR(3,{1;2},{1;2})',
+    'PERCENTOF': 'PERCENTOF(1,2)', 'GROUPBY': 'SUM(GROUPBY({1;1},{2;3},SUM,0,0))',
     'XLOOKUP': 'XLOOKUP(1,{1},{2})', 'XMATCH': 'XMATCH(1,{1})',
     'FILTER': 'SUM(FILTER({1;2},{1;0}))', 'SORT': 'SUM(SORT({2;1}))',
     'UNIQUE': 'SUM(UNIQUE({1;1}))', 'LET': 'LET(x,1,x+1)',
@@ -188,8 +193,10 @@ def info(workspace_id):
 
 
 def safe_value(value):
-    if isinstance(value, (datetime,)):
+    if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, timedelta):
+        return value.total_seconds() / 86400
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     return value
@@ -198,8 +205,8 @@ def safe_value(value):
 def read(workspace_id, file_id, sheet='', cell_range='', max_rows=50, max_columns=20, expected_revision=None):
     import openpyxl
     path, stamp = files.validated(workspace_id, file_id, expected_revision)
-    if path.suffix.lower() != '.xlsx':
-        raise ValueError('请先用 workspace_analyze 将数据保存为 XLSX 底稿。')
+    if path.suffix.lower() not in {'.xlsx', '.xlsm', '.xltx', '.xltm'}:
+        raise ValueError('请使用 XLSX/XLSM，或先用 workspace_analyze 保存为 XLSX 底稿。')
     if type(max_rows) is not int or not 1 <= max_rows <= 100 or type(max_columns) is not int or not 1 <= max_columns <= 50:
         raise ValueError('读取预览限制为 100 行、50 列。')
     with files.checked_zip(path):
@@ -211,7 +218,7 @@ def read(workspace_id, file_id, sheet='', cell_range='', max_rows=50, max_column
         stack.callback(cached.close)
         sheets = [dict(name=ws.title, rows=ws.max_row, columns=ws.max_column, tables=list(ws.tables),
                        pivots=[dict(name=p.name, range=p.location.ref, cache_source=p.cache.cacheSource.worksheetSource.ref if p.cache and p.cache.cacheSource.worksheetSource else None) for p in ws._pivots], charts=len(ws._charts)) for ws in book]
-        result = dict(file_id=file_id, revision=stamp, sheets=sheets)
+        result = dict(file_id=file_id, name=path.name, revision=stamp, sheets=sheets)
         if sheet or cell_range:
             selected = sheet or book.sheetnames[0]
             if selected not in book.sheetnames:
@@ -221,10 +228,12 @@ def read(workspace_id, file_id, sheet='', cell_range='', max_rows=50, max_column
             c1, r1, c2, r2 = bounds(requested)
             end_row, end_col = min(r2, r1+max_rows-1), min(c2, c1+max_columns-1)
             rows, formulas, errors = [], [], []
-            for r in range(r1, end_row+1):
+            # Iterate the streaming XML once, including for ranges far down a sheet.
+            stream = values.iter_rows(min_row=r1, max_row=end_row, min_col=c1, max_col=end_col)
+            for r, cached_row in enumerate(stream, r1):
                 row = []
-                for c in range(c1, end_col+1):
-                    cell, cached_cell = ws.cell(r, c), values.cell(r, c)
+                for c, cached_cell in enumerate(cached_row, c1):
+                    cell = ws.cell(r, c)
                     v = safe_value(cached_cell.value if cell.data_type == 'f' else cell.value)
                     row.append(v[:500] if isinstance(v, str) else v)
                     if cell.data_type == 'f':
@@ -392,6 +401,55 @@ def target_sheet(book, name):
     return ws
 
 
+def import_range(workspace_id, book, item):
+    """Transfer data locally. Never open a source in Excel or copy active content."""
+    from contextlib import ExitStack
+    import openpyxl
+    from openpyxl.utils.datetime import to_excel
+    fid = item.get('file_id')
+    if not fid:
+        raise ValueError('每条 import_range 都需要独立的 file_id、source_sheet、source_range 和 target_sheet。')
+    path, stamp = files.validated(workspace_id, fid, item.get('expected_revision'))
+    if path.suffix.lower() not in {'.xlsx', '.xlsm', '.xltx', '.xltm'}:
+        raise ValueError('import_range 接受 XLSX/XLSM 或相应模板。')
+    c1, r1, c2, r2 = bounds(item['source_range'])
+    name = item['source_sheet']
+    values, formula_count = [], 0
+    with files.checked_zip(path), ExitStack() as stack:
+        sources = []
+        for cached in (False, True):
+            source = openpyxl.load_workbook(path, read_only=True, data_only=cached, keep_links=False)
+            stack.callback(source.close)
+            if name not in source.sheetnames:
+                raise ValueError('来源工作表不存在：' + name)
+            sheet = source[name]
+            if r1 > (sheet.max_row or 0) or c1 > (sheet.max_column or 0):
+                raise ValueError('来源区域不在已用区域内。')
+            sources.append(sheet.iter_rows(min_row=r1, max_row=r2, min_col=c1, max_col=c2))
+        for raw, cached in zip(*sources):
+            row = []
+            for original, cell in zip(raw, cached):
+                if cell.data_type == 'e':
+                    raise ValueError('来源含 Excel 错误值：' + cell.coordinate)
+                if original.data_type == 'f':
+                    if cell.value is None:
+                        raise ValueError('来源公式无缓存值，请重新计算并保存来源，或从原始数据重新建模：' + original.coordinate)
+                    formula_count += 1
+                v = cell.value
+                if isinstance(v, (date, time, timedelta)):
+                    v = to_excel(v, openpyxl.utils.datetime.MAC_EPOCH if book.Date1904 else openpyxl.utils.datetime.WINDOWS_EPOCH)
+                row.append(v)
+            values.append(row)
+    if len(values) != r2 - r1 + 1 or not any(v is not None for row in values for v in row):
+        raise ValueError('来源区域为空或超出已用范围，请先检查工作表。')
+    files.validated(workspace_id, fid, stamp)
+    ws = target_sheet(book, item['target_sheet'])
+    target = write_values(ws, item.get('target_cell', 'A1'), values)
+    return dict(op='import_range', file_id=fid, name=path.name, revision=stamp, source_sheet=name,
+                source_range=item['source_range'], target_sheet=ws.Name, target_range=target,
+                formula_cache_count=formula_count, note='Literal values. Source formulas use stored caches, possibly stale. Dates are serials.')
+
+
 def execute(book, excel, item, compatibility, available):
     from pythoncom import Empty as Missing
     op = item.get('op')
@@ -423,6 +481,8 @@ def execute(book, excel, item, compatibility, available):
         if op == 'formula':
             expression = validate_formula(item['formula'], compatibility, available)
             if compatibility == 'installed' and item.get('dynamic', False):
+                if (c1, r1) != (c2, r2):
+                    raise ValueError('动态数组仅写入单个起始单元格。')
                 rng.Formula2 = expression
             else:
                 rng.Cells(1, 1).Formula = expression
@@ -568,7 +628,7 @@ def execute(book, excel, item, compatibility, available):
     return dict(op=op, completed=True)
 
 
-def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', expected_revision=None, compatibility='excel2010'):
+def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', expected_revision=None, compatibility='excel2010', *, _publication=None):
     from pythoncom import Empty as Missing
     files.workspace(workspace_id)
     if not isinstance(actions,list) or not 1<=len(actions)<=40 or any(not isinstance(a,dict) for a in actions):
@@ -600,14 +660,27 @@ def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', exp
                 book = excel.Workbooks.Add(-4167)
                 book.Worksheets(1).Name = 'Sheet1'
             try:
-                results = []
+                results, imports, checks = [], [], []
                 for i,item in enumerate(actions):
                     try:
-                        results.append(execute(book,excel,item,compatibility,caps['modern_functions']))
+                        if item.get('op') == 'import_range':
+                            transfer = import_range(workspace_id, book, item)
+                            imports.append(transfer)
+                            results.append(transfer)
+                        elif item.get('op') == 'verify':
+                            c1, r1, c2, r2 = bounds(item['range'])
+                            if len(checks) >= 8 or r2-r1 >= 20 or c2-c1 >= 12:
+                                raise ValueError('每批最多核对 8 个区域，每个最多 20 行 × 12 列。')
+                            checks.append(item)
+                            results.append(dict(op='verify', sheet=item['sheet'], range=item['range']))
+                        else:
+                            results.append(execute(book,excel,item,compatibility,caps['modern_functions']))
                     except Exception as exc:
                         detail = str(exc) if isinstance(exc,(ValueError,KeyError,IndexError)) else 'Excel 拒绝此操作，请检查字段、名称、区域及版本支持。'
                         raise ValueError(f'第 {i+1} 项 {item.get("op")} 失败：{detail}；本批次未保存。') from exc
                 excel.CalculateFull()
+                if any(ws.CircularReference is not None for ws in book.Worksheets):
+                    raise ValueError('检测到循环引用，请修改公式再计算。')
                 for item in actions:
                     if item.get('op') == 'formula':
                         ws = worksheet(book,item['sheet'])
@@ -622,6 +695,8 @@ def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', exp
                 audit = target_sheet(book,audit_name)
                 write_values(audit,'A1',[['Item','Value'],['Created UTC',datetime.now(timezone.utc).isoformat()],['Source',json.dumps(provenance,ensure_ascii=False)],['Compatibility',compatibility],['Excel version',caps['version']]])
                 write_values(audit,'A7',[['Action','Parameters']]+[[a['op'],json.dumps(a,ensure_ascii=False)[:30000]] for a in actions])
+                if imports:
+                    write_values(audit, 'A'+str(len(actions)+9), [['Imported values','Source and revision']]+[[a['name'], json.dumps(a,ensure_ascii=False)] for a in imports])
                 # In-place source files are never opened or saved, even on failure.
                 book.CheckCompatibility = False
                 book.SaveAs(str(temporary),51,Missing,Missing,False,False,1,Missing,False)
@@ -629,12 +704,24 @@ def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', exp
                 book.Close(False)
         if source:
             files.validated(workspace_id,file_id,stamp)
+        for transfer in imports:
+            files.validated(workspace_id, transfer['file_id'], transfer['revision'])
+        if _publication is not None:
+            _publication['phase'] = 'unknown'
         temporary.replace(target)
         identifier = files.file_id({'id':'results'},target.name)
         try:
             result = read(workspace_id,identifier)
+            result['verified'] = []
+            for check in checks:
+                evidence = read(workspace_id, identifier, check['sheet'], check['range'])
+                if evidence['errors'] or not any(v is not None for row in evidence['values'] for v in row):
+                    raise ValueError('核对区域为空或包含 Excel 错误，本批次未保存。请先检查指定区域和公式。')
+                result['verified'].append({k: evidence[k] for k in ('sheet','returned_range','values','formulas')})
         except Exception:
             target.unlink(missing_ok=True)
+            if _publication is not None:
+                _publication['phase'] = 'rolled_back'
             raise
         result.update(saved=True,name=target.name,source=provenance,actions=results,engine=caps,compatibility=compatibility,
                       note='Saved as a new managed copy. Original and previous versions remain unchanged. Default: Excel 2010-compatible classic native pivots, charts and formulas; installed mode may require newer Excel.')

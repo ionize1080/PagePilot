@@ -149,7 +149,8 @@ def load_table(path, sheet, header_row):
 
 
 def analyze(workspace_id, file_id='', sheet='', header_row=1, columns=None, rows=None, calculations=None,
-            filters=None, group_by=None, pivot_column='', metrics=None, missing='error', output_name='分析底稿'):
+            filters=None, group_by=None, pivot_column='', metrics=None, missing='error', output_name='分析底稿',
+            expected_revision=None, *, _publication=None):
     workspace = files.workspace(workspace_id)
     if type(header_row) is not int or header_row < 1 or missing not in ('error', 'skip'):
         raise ValueError('表头行号或空值处理方式无效。')
@@ -158,7 +159,7 @@ def analyze(workspace_id, file_id='', sheet='', header_row=1, columns=None, rows
         raise ValueError('分析操作过多，请拆分为多个底稿。')
     source, path, stamp, source_formulas = {'kind': 'model_supplied_data'}, None, None, []
     if file_id:
-        path, stamp = files.validated(workspace_id, file_id)
+        path, stamp = files.validated(workspace_id, file_id, expected_revision)
         columns, rows, selected_sheet, source_formulas = load_table(path, sheet, header_row)
         with path.open('rb') as f:
             digest = hashlib.file_digest(f, 'sha256').hexdigest()
@@ -218,7 +219,8 @@ def analyze(workspace_id, file_id='', sheet='', header_row=1, columns=None, rows
         metric_names = []
         for m in metrics:
             if m.get('op') not in valid_ops or m.get('column') not in columns:
-                raise ValueError('指标只支持 sum / mean / min / max / count / count_distinct，并须指定现有列。')
+                raise ValueError('指标只支持 sum / mean / min / max / count / count_distinct。每项必须有 op 和 column，'
+                                 '即使是 count 也要用现有列名。可用列为 ' + ', '.join(str(k)[:48] for k in columns[:16]))
             name = m.get('name') or m['op'] + '_' + m['column']
             if name in metric_names or name in group_by:
                 raise ValueError('指标名称重复。')
@@ -318,6 +320,8 @@ def analyze(workspace_id, file_id='', sheet='', header_row=1, columns=None, rows
                 ws.write_string(i, 0, key)
                 ws.write_string(i, 1, json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value, wrap)
             book.set_properties({'title': label, 'comments': 'Generated analysis working paper. Source data is preserved; no source files modified.'})
+        if _publication is not None:
+            _publication['phase'] = 'unknown'
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)

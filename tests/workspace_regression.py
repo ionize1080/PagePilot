@@ -17,11 +17,14 @@ from workspace_analysis import analyze
 from embedded_files import process, native_payload
 
 
-def pdf(path, jpeg=None):
+def pdf(path, jpeg=None, text=None):
     objects = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>']
     objects.append(b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /Font << /F1 4 0 R >> /XObject << /Im 6 0 R >> >> /Contents 5 0 R >>')
     objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
     content = b'q 600 0 0 400 0 0 cm /Im Do Q' if jpeg else b'BT /F1 18 Tf 30 320 Td (Research revenue 120. Growth 20 percent.) Tj ET'
+    if text is not None:
+        assert not jpeg and not any(c in text for c in '()\\')
+        content=b'BT /F1 12 Tf 25 320 Td ('+text.encode('ascii')+b') Tj ET'
     objects.append(b'<< /Length ' + str(len(content)).encode() + b' >>\nstream\n' + content + b'\nendstream')
     if jpeg:
         objects.append(b'<< /Type /XObject /Subtype /Image /Width 600 /Height 400 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + str(len(jpeg)).encode() + b' >>\nstream\n' + jpeg + b'\nendstream')
@@ -107,6 +110,13 @@ class WorkspaceTests(unittest.TestCase):
         last = files.search_file(self.wid, self.fid('研究说明.md'), 'ORCHID', start=first['next_start'])
         self.assertTrue(last['complete']); self.assertEqual(last['hits'][0]['unit'], 4)
     def test_06_office_structure(self):
+        overview = files.outline_file(self.wid, self.fid('revenue.xlsx'), count=1)
+        self.assertEqual((overview['mode'],overview['sheet_count'],overview['next_start']),('sheets',2,2))
+        self.assertEqual(overview['entries'][0]['declared_range'],'A1:D5')
+        self.assertEqual(overview['entries'][0]['first_row'],['Region','Year','Revenue','Cost'])
+        last = files.outline_file(self.wid, self.fid('revenue.xlsx'), start=2,count=1)
+        self.assertEqual(last['entries'][0]['sheet'],'Formulas')
+        self.assertIsNone(last['next_start'])
         result = self.read('report.docx', count=50)
         self.assertIn('style: Heading1', str(result)); self.assertIn('table 1 row 2', str(result)); self.assertIn('Profit', str(result))
         result = self.read('revenue.xlsx', count=50)
@@ -119,6 +129,29 @@ class WorkspaceTests(unittest.TestCase):
         outline = files.outline_file(self.wid, self.fid('report.docx'))
         self.assertEqual(outline['image_count'], 1)
         self.assertEqual(files.view_file(self.wid, self.fid('report.docx'), asset=1)['width'], 600)
+    def test_07b_crop_before_scaling(self):
+        from PIL import Image, ImageDraw
+        im = Image.new('RGB',(3600,2400),'white')
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((1800,1200,3599,2399),fill=(10,20,195))
+        im.save(self.source/'quadrants.png')
+        small = im.resize((600,400))
+        out = io.BytesIO()
+        small.save(out,format='JPEG')
+        pdf(self.source/'quadrants.pdf',out.getvalue())
+        for name in ['quadrants.png','quadrants.pdf']:
+            full = files.view_file(self.wid,self.fid(name))
+            roi = files.view_file(self.wid,self.fid(name),region=[500,500,1000,1000])
+            pix = Image.open(io.BytesIO(base64.b64decode(roi['data'])))
+            self.assertGreater(roi['width'],full['width']*.8)
+            self.assertLessEqual(roi['width'],1568)
+            self.assertLess(pix.getpixel((50,50))[0],40)
+            self.assertGreater(pix.getpixel((50,50))[2],160)
+        asset = files.view_file(self.wid,self.fid('report.docx'),asset=1,region=[0,0,500,1000])
+        self.assertEqual(asset['width'],300)
+        for region in ([0,0,1],[0,-1,500,500],[100,100,100,200],[0,0,1001,1000],[0,0,False,500]):
+            with self.assertRaises(ValueError):
+                files.view_file(self.wid,self.fid('scan.pdf'),region=region)
     def test_08_batch_bounded(self):
         result = files.read_batch(self.wid, [{'file_id': self.fid('long.txt'), 'start': 2, 'max_chars': 1000}, {'file_id': self.fid('report.docx')}], max_chars=512)
         self.assertEqual(result['chars'], 512); self.assertTrue(result['results'][1]['skipped'])
@@ -143,6 +176,8 @@ class WorkspaceTests(unittest.TestCase):
         wb = openpyxl.load_workbook(target, data_only=True); self.assertEqual(wb['计算明细']['E3'].value, 50); self.assertEqual(wb['透视汇总']['C2'].value, 50); self.assertIn('说明与来源', wb.sheetnames); wb.close()
         wb = openpyxl.load_workbook(target, data_only=False); self.assertEqual(wb['计算明细']['E3'].value, '=(C3-D3)'); wb.close()
     def test_11_analysis_rejects_unsafe_or_stale_calcs(self):
+        with self.assertRaises(ValueError):
+            analyze(self.wid,self.fid('revenue.xlsx'),expected_revision='changed')
         for expression in ['__import__("os").system("x")', 'Revenue ** 1000', 'Revenue / 0']:
             with self.assertRaises((ValueError, SyntaxError)): analyze(self.wid, self.fid('revenue.xlsx'), calculations=[dict(name='Bad', expression=expression)])
         result = analyze(self.wid, self.fid('revenue.xlsx'), sheet='Formulas')
@@ -219,6 +254,104 @@ class WorkspaceTests(unittest.TestCase):
     def test_17_legacy_office_fixtures_when_available(self):
         for name, marker in [('legacy.doc','Office evidence'),('legacy.ppt','ORCHID-731')]:
             if (self.source/name).exists(): self.assertIn(marker,str(self.read(name,count=50)))
+
+    def test_18_slide_shows_and_frames(self):
+        from PIL import Image
+        for ext, mime in [('ppsx', 'openxmlformats-officedocument.presentationml.slideshow'),
+                          ('ppsm', 'ms-powerpoint.slideshow.macroEnabled'),
+                          ('potx', 'openxmlformats-officedocument.presentationml.template')]:
+            name = 'show.' + ext
+            with zipfile.ZipFile(self.source/'slides.pptx') as src, zipfile.ZipFile(self.source/name,'w') as out:
+                for part in src.namelist():
+                    data = src.read(part)
+                    if part == '[Content_Types].xml':
+                        data = data.replace(b'openxmlformats-officedocument.presentationml.presentation.main+xml',
+                                            (mime+'.main+xml').encode())
+                    out.writestr(part, data)
+            self.assertIn('ORCHID-731', str(self.read(name)))
+            self.assertEqual(files.outline_file(self.wid,self.fid(name))['image_count'], 1)
+        self.assertTrue(self.read('scan.pdf')['units'][0]['visual'])
+        Image.new('RGB',(50,40),'white').save(self.source/'frames.tiff',save_all=True,
+            append_images=[Image.new('RGB',(60,30),'blue')])
+        first = self.read('frames.tiff',count=1)
+        self.assertEqual(first['next'],dict(start=2,offset=0))
+        self.assertTrue(first['units'][0]['visual'])
+        self.assertEqual(files.view_file(self.wid,self.fid('frames.tiff'),page=2)['width'],60)
+        if (self.source/'legacy.ppt').exists():
+            (self.source/'show.pps').write_bytes((self.source/'legacy.ppt').read_bytes())
+            self.assertIn('ORCHID-731', str(self.read('show.pps',count=50)))
+
+
+    def test_19_archive_selection_and_revisions(self):
+        destination=self.source/'材料.zip'
+        with zipfile.ZipFile(destination,'w') as z:
+            z.writestr('子目录/摘要.txt','阶段代号：CEDAR-21')
+            z.write(self.source/'chart.png','子目录/图像.png')
+            z.write(self.source/'scan.pdf','附录/扫描.pdf')
+            z.write(self.source/'revenue.xlsx','附录/收入.xlsx')
+            for bad in ['../bad.txt','C:/bad.txt','/outside.txt','nested.zip','run.exe','.env','NUL.txt']:
+                z.writestr(bad,'not readable')
+            link=zipfile.ZipInfo("link.txt")
+            link.external_attr=0o120777 << 16
+            z.writestr(link,'target')
+        original=destination.read_bytes()
+        fid=self.fid(destination.name)
+        first=files.list_files(self.wid,fid,limit=2)
+        self.assertEqual(first['skipped'],8)
+        self.assertEqual(first['total'],4)
+        rest=files.list_files(self.wid,fid,cursor=first['next_cursor'])
+        text,image,scan,book=first['entries']+rest['entries']
+        self.assertIn('CEDAR-21',str(files.read_file(self.wid,text['id'])))
+        self.assertEqual(files.view_file(self.wid,image['id'])['width'],600)
+        self.assertTrue(files.read_file(self.wid,scan['id'])['units'][0]['visual'])
+        self.assertIn('Revenue',str(files.read_file(self.wid,book['id'])))
+        self.assertEqual(original,destination.read_bytes())
+        with self.assertRaises(ValueError):
+            files.read_file(self.wid,'member:'+base64.urlsafe_b64encode(json.dumps([fid,text['revision'],0,'../bad.txt']).encode()).decode())
+        destination.write_bytes(original+b' ')
+        with self.assertRaises(ValueError):
+            files.read_file(self.wid,text['id'])
+        self.assertEqual(files.verify_task(self.wid,[dict(text,label='changed')]),['changed'])
+
+    def test_report_layout(self):
+        from workspace_artifacts import artifact,read_docx
+        text='《核对》\n一、结果\n一行\n## Method\n### Details\n第二行'
+        for layout in ('literal','report'):
+            out=artifact(self.wid,'publish',title='核对',parts=[dict(kind='note',text=text)],layout=layout)
+            path,_=files.validated(self.wid,out['file_id'])
+            rows=read_docx(path)
+            if layout=='literal':
+                self.assertEqual(rows[1][1],text)
+            else:
+                self.assertEqual([r[0] for r in rows],['Title','Heading 1','Normal','Heading 1','Heading 2','Normal'])
+                self.assertEqual(rows[3][1],'Method')
+
+    def test_20_durable_outputs_and_reassembly(self):
+        from workspace_artifacts import artifact
+        key=str(uuid.uuid4())
+        a=lambda op,**kw:artifact(self.wid,op,**kw)
+        part=dict(kind='job',id=key,count=2)
+        a('append',key=key,index=0,text='保留第一段\nALPHA-18',cursor={'at':1},label='第一章')
+        with self.assertRaises(ValueError):
+            a('publish',title='未完成',parts=[part])
+        a('append',key=key,index=1,text='BETA-19',cursor=None,label='第二章')
+        self.assertEqual(a('read',key=key,index=1,offset=2)['text'],'TA-19')
+        with self.assertRaises(ValueError):
+            a('append',key=key,index=1,text='altered',cursor=None)
+        vol=a('publish',title='中文校对',parts=[part],labels=True)
+        self.assertEqual(vol,a('publish',title='中文校对',parts=[part],labels=True))
+        parent=dict(kind='document',file_id=vol['file_id'],revision=vol['revision'])
+        merged=a('publish',title='合订本',parts=[dict(kind='note',text='导言'),parent],breaks=True)
+        text=str(files.read_file(self.wid,merged['file_id'],count=50))
+        self.assertLess(text.index('导言'),text.index('ALPHA-18'))
+        self.assertLess(text.index('ALPHA-18'),text.index('BETA-19'))
+        self.assertEqual(text.count('BETA-19'),1)
+        with self.assertRaises(ValueError):
+            a('publish',title='未授权',parts=[dict(parent,file_id=self.fid('report.docx'))])
+        path,_=files.validated(self.wid,vol['file_id'])
+        path.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            a('publish',title='资料变动',parts=[parent])
 
 
 if __name__ == '__main__':

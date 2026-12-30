@@ -6,6 +6,12 @@
   contextBridge.exposeInMainWorld('pagepilotFiles', {
     summary: (session, directory_id = '', cursor = 0) => invoke('summary', { session, directory_id, cursor }),
     context: session => invoke('context', { session }),
+    task: session => invoke('task', { session }),
+    artifact: (session,workspace_id,request) => invoke('artifact',{session,workspace_id,request}),
+    verifyTask: (session, workspace_id) => invoke('verifyTask', { session, workspace_id }),
+    checkpoint: (session, workspace_id, task) => invoke('checkpoint', { session, workspace_id, task }),
+    clearTask: (session, workspace_id) => invoke('clearTask', { session, workspace_id }),
+    workers: count => invoke('workers', { count }),
     adopt: (from, session, workspace_id) => invoke('adopt', { from, session, workspace_id }),
     choose: (session, folder, parent = '') => invoke('choose', { session, folder, parent }),
     collection: (session, args) => invoke('collection', { session, ...args }),
