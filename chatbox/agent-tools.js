@@ -15,7 +15,7 @@ const pagepilotAgentTools = (() => {
       const target=(original.startsWith('workspace_')?files:word)+original;
       if(Object.hasOwn(tools,target))return {...toolCall,toolName:target};
     }
-    if(!/^mcp__pagepilot_(?:workspace|word)__agent_(?:memory|note|tools)$/.test(original))return null;
+    if(!/^mcp__pagepilot_(?:workspace|word)__agent_(?:memory|note|plan|tools)$/.test(original))return null;
     const toolName=label(original);
     if(tools[original]||!Object.hasOwn(tools,toolName))return null;
     return {...toolCall,toolName};
@@ -24,8 +24,8 @@ const pagepilotAgentTools = (() => {
   const fingerprint = data => JSON.stringify(data, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v);
   const reads = new Set([...pagepilotReadOnly,'workspace_list','workspace_find','workspace_read','workspace_read_batch','workspace_outline',
-    'workspace_search','workspace_view','workspace_excel_read','workspace_excel_info']);
-  const core = ['workspace_list','workspace_find','pagepilot_capabilities','pagepilot_context','workspace_read',
+    'workspace_search','workspace_grep','workspace_view','workspace_excel_read','workspace_excel_info']);
+  const core = ['workspace_list','workspace_find','workspace_grep','pagepilot_capabilities','pagepilot_context','workspace_read',
     'workspace_read_batch','workspace_search','workspace_view','pagepilot_view','workspace_outline','workspace_excel_info',
     'workspace_excel_read','pagepilot_objects','pagepilot_object_edit','workspace_excel_edit','workspace_analyze',
     'pagepilot_read_embedded','pagepilot_set_navigation','word_live_insert_paragraphs','word_live_get_text'];
@@ -224,7 +224,7 @@ const pagepilotAgentTools = (() => {
         if (args.workspace_id != null && args.workspace_id !== state.workspace)
           throw Error('工作区不匹配。省略 workspace_id，工具将使用当前对话已绑定的资料库。');
         args={...args,workspace_id:state.workspace};
-        if(name==='workspace_list' && args.directory_id)
+        if((name==='workspace_list'||name==='workspace_grep') && args.directory_id)
           args={...args,directory_id:pagepilotResearch.directory(state,args.directory_id)};
         args = resolveSource(args);
         if (name === 'workspace_read_batch' && Array.isArray(args.requests))
@@ -267,9 +267,11 @@ const pagepilotAgentTools = (() => {
         const id=source?.revision&&args.expected_revision===source.revision?fingerprint([key,args]):'';
         if(id&&source.parseFailure?.revision===source.revision&&rejected.has(id))
           throw Error('同一版本、相同参数已解析失败。'+rejected.get(id)+' 请换用独立来源、校验过的副本或其他格式，明确报告原件缺口。');
+        const traceCtx=run.pipeline?.beforeTool({tool:key,args,readOnly:true});
         let value;
         try{value=result(name,await readOnly(name,()=>tools[key].execute(args,options)),args);}
         catch(error){
+          if(traceCtx)run.pipeline?.afterTool({...traceCtx,error});
           if(id&&id.length<3000&&pagepilotRecovery.classify(error)==='format'){
             fileFailure(source,name,error);
             rejected.set(id,source.parseFailure.message);
@@ -277,6 +279,7 @@ const pagepilotAgentTools = (() => {
           }
           throw error;
         }
+        if(traceCtx)run.pipeline?.afterTool({...traceCtx,result:value});
         if(name==='workspace_list'&&args.directory_id){
           const archive=state.sources.find(f=>f.archive&&f.id===args.directory_id);
           if(archive){
@@ -308,6 +311,7 @@ const pagepilotAgentTools = (() => {
         state.pending=null;await save();
         throw Error('收到补充要求。修改尚未提交，请按新要求核对。');
       }
+      const traceCtx=run.pipeline?.beforeTool({tool:key,args,readOnly:false});
       let value;
       try {
         const response = await tools[key].execute(args, options);
@@ -321,12 +325,17 @@ const pagepilotAgentTools = (() => {
             next_step:'Read back with workspace_excel_read file_id='+record.paper_ref+' and the exact sheet and range. workspace_analyze creates another file, never use it just to verify.'};
         }
         if (sections && value?.status === 'completed') {
-          for (const key of sections) state.notes.find(n => n.key === key).inserted = true;
+          for (const key of sections) {
+            const note = state.notes.find(n => n.key === key);
+            if (note) note.inserted = true;
+          }
         }
         if(key.startsWith(word)){
           state.wordCursor=null;run.emptyRanges.clear();run.inspected=false;
         }
+        if(traceCtx)run.pipeline?.afterTool({...traceCtx,result:value});
       } catch (error) {
+        if(traceCtx)run.pipeline?.afterTool({...traceCtx,error});
         // A lost response does not prove the edit failed. Keep the durable
         // pending receipt intact and prevent subsequent writes in this run.
         const message=String(error?.message||error);
@@ -348,6 +357,16 @@ const pagepilotAgentTools = (() => {
       return value;
     }
     function memory({ key, offset = 0, chunk=0 }) {
+      if(key==='plan'){
+        const items=state.planItems||[];
+        const metrics=typeof pagepilotPipeline!=='undefined'?pagepilotPipeline.planMetrics(items):{total:items.length};
+        return {plan:state.plan,metrics,items};
+      }
+      if(key==='trace'){
+        const list=(state.trace||[]).slice(offset,offset+24);
+        return {total:(state.trace||[]).length,offset,engines:state.engines||{},events:list,
+          next:offset+list.length<(state.trace||[]).length?offset+list.length:null};
+      }
       if(key==='updates'){
         const text=state.updates.map(u=>u.text).join('\n\n'),end=offset+3000;
         return {text:text.slice(offset,end),next:end<text.length?end:null};
@@ -364,7 +383,7 @@ const pagepilotAgentTools = (() => {
         if (!item) throw Error('没有这个文件编号');
         return { ...card(item, offset), file_id: item.ref, focus: item.focus };
       }
-      if (key === 'index') return { earlierPlan: state.plan, notes: state.notes.map(n => ({ key: n.key, length: n.text.length, inserted: n.inserted })),
+      if (key === 'index') return { earlierPlan: state.plan, planItems:(state.planItems||[]).map(({id,title,status})=>({id,title,status})), notes: state.notes.map(n => ({ key: n.key, length: n.text.length, inserted: n.inserted })),
         actions: state.actions.slice(-6), cells: state.cells.slice(-2), logs: state.log.slice(-6),
         recovery: state.recovery?.events.slice(-6), results: budget.keys() };
       if (key === 'input' || /^R\d+$/.test(key)) return budget.read(key, offset);
@@ -384,9 +403,17 @@ const pagepilotAgentTools = (() => {
     }
     const local = {};
     const add = (name, description, shape, execute) => {
-      local[name] = { description, inputSchema: z.object(shape), execute: (args, options) => {
+      local[name] = { description, inputSchema: z.object(shape), execute: async (args, options) => {
         signal.throwIfAborted();
-        return execute(args, options);
+        const traceCtx=run.pipeline?.beforeTool({tool:name,args,readOnly:['agent_tools','agent_memory','agent_plan','agent_note','agent_research'].includes(name)});
+        try{
+          const res=await execute(args, options);
+          if(traceCtx)run.pipeline?.afterTool({...traceCtx,result:res});
+          return res;
+        }catch(error){
+          if(traceCtx)run.pipeline?.afterTool({...traceCtx,error});
+          throw error;
+        }
       } };
     };
     add('agent_tools', 'Search all tools by exact name or English keyword (e.g. workspace_excel_edit, word_live, table). Matching tools are enabled on the NEXT step. Use for tools absent here.',
@@ -409,11 +436,76 @@ const pagepilotAgentTools = (() => {
         for (const name of page.reverse()) { requested.delete(name); requested.add(name); }
         return { matches: page.reverse(), total: matches.length, offset, guidance: 'If absent next step request its exact name separately.' };
       });
-    add('agent_memory', 'Recall index (notes, actions, cells, logs), jobs, batch:name (counts, duplicates and 12 ordered previews), issues:name (unfinished only), job:name (saved output, zero-based chunk and character offset), sources (20/page), F1 (4 evidence segments/page), D1 audit or W1 metadata, input, updates, note or R1 preview. offset is zero-based.',
+    add('agent_memory', 'Recall index (notes, actions, cells, logs), plan (structured milestones), trace (execution timings), jobs, batch:name (counts, duplicates and 12 ordered previews), issues:name (unfinished only), job:name (saved output, zero-based chunk and character offset), sources (20/page), F1 (4 evidence segments/page), D1 audit or W1 metadata, input, updates, note or R1 preview. offset is zero-based.',
       { key: z.string().min(1), offset: z.number().int().nonnegative().optional(),chunk:z.number().int().nonnegative().optional() }, memory);
+    add('agent_plan', 'Create, update, or verify a structured milestone checklist/DAG for complex multi-step reasoning. Omit for trivial questions. action=set replaces the plan; action=update/verify patches items by id. Each item has id, title, status (pending/in_progress/completed/verified/blocked), optional depends_on, acceptance criteria, and evidence receipt.',
+      {
+        action: z.enum(['set','update','verify']),
+        goal: z.string().min(1).max(400).optional(),
+        items: z.array(z.object({
+          id: z.string().min(1).max(40),
+          title: z.string().min(1).max(160).optional(),
+          status: z.enum(['pending','in_progress','completed','verified','blocked']),
+          depends_on: z.array(z.string().min(1).max(40)).max(8).optional(),
+          acceptance: z.string().max(240).optional(),
+          evidence: z.string().max(320).optional(),
+        })).min(1).max(40)
+      }, async ({ action, goal, items }) => {
+        const list = action === 'set' ? [] : [...(state.planItems || [])];
+        const byId = new Map(list.map(x => [x.id, x]));
+        for (const spec of items) {
+          if (!/^[\p{L}\p{N}_.-]{1,40}$/u.test(spec.id)) throw Error('计划步骤编号仅允许文字、数字、点、横线和下划线。');
+          const existing = byId.get(spec.id);
+          if (action === 'set' && existing) throw Error('重复的计划步骤编号：' + spec.id);
+          if (existing) {
+            if (spec.title) existing.title = clip(spec.title, 160);
+            existing.status = spec.status;
+            if (spec.depends_on) existing.depends_on = spec.depends_on;
+            if (spec.acceptance !== undefined) existing.acceptance = clip(spec.acceptance, 240);
+            if (spec.evidence !== undefined) existing.evidence = clip(spec.evidence, 320);
+            existing.updatedAt = state.steps + 1;
+          } else {
+            if (!spec.title) throw Error('新增计划步骤必须提供 title：' + spec.id);
+            const node = {
+              id: spec.id, title: clip(spec.title, 160), status: spec.status,
+              ...(spec.depends_on?.length ? { depends_on: spec.depends_on } : {}),
+              ...(spec.acceptance ? { acceptance: clip(spec.acceptance, 240) } : {}),
+              ...(spec.evidence ? { evidence: clip(spec.evidence, 320) } : {}),
+              updatedAt: state.steps + 1,
+            };
+            list.push(node);
+            byId.set(node.id, node);
+          }
+        }
+        if (list.length > 40) throw Error('结构化计划最多包含 40 个步骤。');
+        // Cycle check on depends_on DAG
+        const stateMark = new Map();
+        const visit = id => {
+          const m = stateMark.get(id);
+          if (m === 1) throw Error('计划步骤存在循环依赖：' + id);
+          if (m === 2) return;
+          stateMark.set(id, 1);
+          const item = byId.get(id);
+          if (item?.depends_on) for (const dep of item.depends_on) if (byId.has(dep)) visit(dep);
+          stateMark.set(id, 2);
+        };
+        for (const item of list) visit(item.id);
+        state.planItems = list;
+        const marks = { verified: '✓', completed: '✓', in_progress: '◉', blocked: '⚠', pending: '○' };
+        const summaryLines = [
+          ...(goal ? [clip(goal, 300)] : []),
+          ...list.map(x => `${marks[x.status] || '○'} [${x.id}] ${x.title}${x.evidence ? ' — ' + clip(x.evidence, 80) : ''}`),
+        ];
+        state.plan = clip(summaryLines.join('\n'), 1800);
+        state.planAt = state.steps + 1;
+        const metrics = typeof pagepilotPipeline !== 'undefined' ? pagepilotPipeline.planMetrics(list) : { total: list.length };
+        run.pipeline?.onPlanUpdate({ action, metrics, items: list });
+        await save();
+        return { saved: 'plan', action, metrics, planSummary: `${metrics.done || 0}/${metrics.total} 已完成`, items: list.map(({ id, title, status, evidence }) => ({ id, title, status, evidence })) };
+      });
     add('agent_note', 'Checkpoint a plan (key=plan), evidence with location, or a complete report chapter by unique key. Same key replaces that note. Does not write Word.',
       { key: z.string().min(1).max(60), text: z.string().min(1).max(14000) }, async ({ key, text }) => {
-        if (/^(sources|input|index|jobs|updates|[RF]\d+)$/i.test(key)||key.startsWith('job:')) throw Error('保留编号，请换一个名称。');
+        if (/^(sources|input|index|jobs|updates|trace|[RF]\d+)$/i.test(key)||key.startsWith('job:')) throw Error('保留编号，请换一个名称。');
         if (key === 'plan') {state.plan = clip(text, 1800);state.planAt=state.steps+1;}
         else {
           const existing = state.notes.find(n => n.key === key);

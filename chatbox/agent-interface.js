@@ -36,6 +36,12 @@ window.pagepilotInterface=(host,labels)=>{
     #list .row:is([data-ext^=doc],[data-ext=txt],[data-ext=md]) .fileicon{color:#467bc1;background:#588fe413}
     #list .row:is([data-ext=pdf],[data-ext^=pp]) .fileicon{color:#c35d41;background:#e77a5417}
     #list .row:is([data-ext^=xl],[data-ext=csv],[data-paper]) .fileicon{color:var(--mint);background:var(--tint)}
+    #list .row[data-category=code] .fileicon{color:#6d4aff;background:#6d4aff16}
+    #list .row[data-category=config] .fileicon{color:#52667a;background:#52667a18}
+    #list .row[data-category=database] .fileicon{color:#0f8c6c;background:#0f8c6c18}
+    #list .row[data-category=communication] .fileicon{color:#2578c5;background:#2578c516}
+    #list .row[data-category=subtitle] .fileicon{color:#b86b15;background:#b86b1518}
+    #list .row[data-category=vector] .fileicon{color:#9a3db8;background:#9a3db816}
     #panel :is(.remove,.icon){color:var(--muted)}
     #panel footer{padding:7px 14px;margin-top:5px;font-size:11px}
     .pp-search{display:flex;align-items:center;gap:6px;min-height:30px;border:1px solid var(--line);border-radius:8px;background:var(--low);padding:0 8px;color:var(--muted);margin:0}
@@ -56,6 +62,19 @@ window.pagepilotInterface=(host,labels)=>{
     #panel #agent-detail{margin:6px 0 8px}
     #agent-changes{background:var(--tint);padding:5px 8px;border-radius:2px 7px 7px 2px}
     #agent-page .meter{flex-wrap:wrap;gap:1px 7px}#agent-ratio{font-weight:550;color:var(--text)}
+    #pp-plan-card{margin-top:8px;padding:8px 10px;border-radius:9px;background:var(--field);border:1px solid var(--line)}
+    #pp-plan-head{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:5px}
+    #pp-plan-head strong{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+    #pp-plan-list{display:grid;gap:4px;max-height:132px;overflow:auto;scrollbar-width:thin}
+    .pp-plan-row{display:flex;align-items:flex-start;gap:6px;font-size:11px;line-height:1.45}
+    .pp-plan-glyph{flex:none;width:14px;text-align:center;font-weight:700}
+    .pp-plan-row[data-status=verified] .pp-plan-glyph,.pp-plan-row[data-status=completed] .pp-plan-glyph{color:var(--mint)}
+    .pp-plan-row[data-status=in_progress] .pp-plan-glyph{color:#2578c5}
+    .pp-plan-row[data-status=blocked] .pp-plan-glyph{color:var(--tone)}
+    .pp-plan-row[data-status=pending] .pp-plan-glyph{color:var(--muted)}
+    .pp-plan-body{min-width:0;flex:1}.pp-plan-title{color:var(--text);display:block;overflow-wrap:anywhere}
+    .pp-plan-row[data-status=verified] .pp-plan-title,.pp-plan-row[data-status=completed] .pp-plan-title{opacity:.82}
+    .pp-plan-ev{display:block;font-size:10px;color:var(--muted);overflow-wrap:anywhere}
     #pp-work{margin-top:8px;padding:3px 0 5px}
     #pp-work .track{height:6px;margin:5px 0 0}.track>span{display:block;border-radius:inherit}
     #pp-work-text{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:11px}
@@ -80,6 +99,15 @@ window.pagepilotInterface=(host,labels)=>{
     #panel #agent-list small.warn{background:#b77b1b19;color:var(--tone)}
     #panel #agent-list details[open]{background:var(--low);border-radius:7px}
     #panel #agent-list details[open]>div{font-size:11.5px;padding-left:15px}
+    .pp-trace-group{border-left:2px solid var(--line);margin:4px 0 8px 6px;padding-left:8px}
+    .pp-trace-step{font-size:10.5px;font-weight:600;color:var(--muted);margin:6px 0 2px;display:flex;align-items:center;gap:6px}
+    .pp-trace-chips{display:flex;gap:4px;margin:4px 0 6px;flex-wrap:wrap}
+    .pp-trace-chips button{min-height:24px;padding:2px 8px;font-size:10.5px;border-radius:999px;background:var(--low);color:var(--muted);border:1px solid var(--line)}
+    .pp-trace-chips button[aria-pressed=true]{background:var(--tint);color:var(--mint);border-color:var(--mint);font-weight:600}
+    .pp-pill{display:inline-flex;align-items:center;font-size:10px;padding:1px 5px;border-radius:4px;background:var(--low);color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
+    .pp-pill.rust{background:#f973161c;color:#c2510a}:host([dark]) .pp-pill.rust{color:#fb923c}
+    .pp-pill.subagent{background:#6d4aff18;color:#6d4aff}:host([dark]) .pp-pill.subagent{color:#a78bfa}
+    .pp-pill.write{background:#2578c51c;color:#2578c5}:host([dark]) .pp-pill.write{color:#7cc4fa}
     #panel #agent-warning:not(:empty){margin:6px 0 2px;padding:7px 9px;border-radius:8px;font-size:11px;line-height:1.5;color:var(--tone);background:#b77b1b12}
     #panel #agent-controls{padding:10px 1px 0;gap:6px}
     #panel #agent-controls label{font-size:12px}
@@ -117,12 +145,13 @@ window.pagepilotInterface=(host,labels)=>{
   const brand=panel.querySelector('.brand');
   brand.innerHTML=icon('<path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h5"/>');
   $('agent-detail').insertAdjacentHTML('afterend',
+    '<div id="pp-plan-card" hidden><div id="pp-plan-head"><span>自主规划</span><strong id="pp-plan-ratio"></strong></div><div id="pp-plan-list"></div></div>'+
     '<div id="pp-work" hidden><div id="pp-work-text"><span>子任务完成</span><strong id="pp-finished"></strong></div><div class="track"><span id="pp-work-bar"></span></div></div>'+
     '<div id="pp-stats" hidden><div><small>累计用量</small><b id="pp-tokens"></b></div><div><small>缓存命中</small><b id="pp-hit"></b></div><div><small>生成文件</small><b id="pp-saved"></b></div></div>');
   const results=document.createElement('div');
   results.className='pp-results';$('agent-page').append(results);
   results.append($('agent-tabs'),$('agent-list'),$('agent-more'),$('agent-warning'));
-  $('agent-list').insertAdjacentHTML('beforebegin','<div id="pp-filters"><label class="pp-search">'+magnify+'<input type="search" id="pp-query" aria-label="筛选当前任务列表" placeholder="筛选当前列表"></label><button id="pp-issues" aria-pressed="false">需处理</button></div>');
+  $('agent-list').insertAdjacentHTML('beforebegin','<div id="pp-filters"><label class="pp-search">'+magnify+'<input type="search" id="pp-query" aria-label="筛选当前任务列表" placeholder="筛选当前列表"></label><button id="pp-issues" aria-pressed="false">需处理</button></div><div id="pp-trace-chips" class="pp-trace-chips" hidden></div>');
   $('body').insertAdjacentHTML('beforebegin','<label id="file-filter" class="pp-search" hidden>'+magnify+'<input id="file-query" aria-label="查找已列出的文件" type="search" placeholder="查找已列出的文件"><small id="file-found"></small></label>');
   $('agent-help').textContent='并发上限下次发送生效。子任务按实际用量计费。';
   $('agent-clear').textContent='清除记录';
@@ -151,9 +180,33 @@ window.pagepilotInterface=(host,labels)=>{
     const t=Math.max(0,Math.floor((Date.now()-liveSince)/1000));
     el.shadowRoot.getElementById('elapsed').textContent=Math.floor(t/60)+'∶'+String(t%60).padStart(2,'0');
   }
+  function renderPlan(items){
+    const card=$('pp-plan-card'),list=$('pp-plan-list');
+    if(!Array.isArray(items)||!items.length){card.hidden=true;return;}
+    card.hidden=false;
+    const done=items.filter(x=>x.status==='verified'||x.status==='completed').length;
+    $('pp-plan-ratio').textContent=done+' / '+items.length+' 已完成';
+    const glyphs={verified:'✓',completed:'✓',in_progress:'◉',blocked:'⚠',pending:'○'};
+    list.replaceChildren();
+    for(const item of items){
+      const row=document.createElement('div');row.className='pp-plan-row';row.dataset.status=item.status||'pending';
+      const g=document.createElement('span');g.className='pp-plan-glyph';g.textContent=glyphs[item.status]||'○';
+      const body=document.createElement('div');body.className='pp-plan-body';
+      const title=document.createElement('span');title.className='pp-plan-title';title.textContent=item.title;
+      body.append(title);
+      if(item.evidence){
+        const ev=document.createElement('span');ev.className='pp-plan-ev';ev.textContent=item.evidence;
+        body.append(ev);
+      }
+      row.append(g,body);list.append(row);
+    }
+  }
   function render(s,run,status){
     const live=run?.state?.status==='running',jobs=s?.jobs||[],total=jobs.length;
+    const planItems=s?.planItems||[],planTotal=planItems.length;
+    const planDone=planItems.filter(x=>x.status==='verified'||x.status==='completed').length;
     panel.dataset.phase=live?'running':s?.status||'idle';
+    renderPlan(planItems);
     const done=jobs.filter(j=>j.status==='done').length;
     $('pp-work').hidden=!total;
     if(total){
@@ -176,22 +229,40 @@ window.pagepilotInterface=(host,labels)=>{
     const el=node();if(!el)return;
     if(!el.shadowRoot){
       el.attachShadow({mode:'open'}).innerHTML=`<style>
-        :host{display:block;min-width:0;font-size:12px;line-height:1.5;--accent:#126d61;color:inherit}
+        :host{display:block;min-width:0;font-size:12px;line-height:1.45;--accent:#126d61;--line:color-mix(in srgb,currentColor 12%,transparent);color:inherit}
         :host([hidden]){display:none}:host([dark]){--accent:#82d9c2}
-        div{display:flex;align-items:center;gap:8px;padding:4px 2px 8px;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
-        i{width:11px;height:11px;border-radius:50%;flex:none;border:2px solid color-mix(in srgb,var(--accent) 22%,transparent);border-top-color:var(--accent)}
-        @media(prefers-reduced-motion:no-preference){i{animation:spin 1.3s linear infinite}}@keyframes spin{to{transform:rotate(360deg)}}
-        b{color:var(--accent);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-        span,time{white-space:nowrap;opacity:.78;font-variant-numeric:tabular-nums}span{margin-left:auto}
-        @media(max-width:370px){:host{font-size:11px}div{gap:5px}}
-      </style><div><i aria-hidden="true"></i><b id="doing" role="status"></b><span id="progress"></span><time id="elapsed"></time></div>`;
+        .bar{display:flex;align-items:center;gap:7px;padding:4px 2px 6px}
+        i{width:10px;height:10px;border-radius:50%;flex:none;border:2px solid color-mix(in srgb,var(--accent) 24%,transparent);border-top-color:var(--accent)}
+        @media(prefers-reduced-motion:no-preference){i{animation:spin 1.15s linear infinite}}@keyframes spin{to{transform:rotate(360deg)}}
+        b{color:var(--accent);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+        .target{opacity:.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px;font-size:11px}
+        .meta{margin-left:auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;opacity:.82;font-size:11px;font-variant-numeric:tabular-nums}
+        .chip{border:1px solid var(--line);background:transparent;color:inherit;border-radius:6px;padding:1px 6px;font-size:10.5px;cursor:pointer;line-height:1.45}
+        .chip:hover{border-color:var(--accent);color:var(--accent)}
+        .rail{height:2px;background:var(--line);border-radius:2px;overflow:hidden;margin-bottom:3px}
+        .fill{height:100%;background:var(--accent);width:0;transition:width .25s ease}
+        @media(max-width:420px){.target,#tok{display:none}}
+        @media(max-width:370px){:host{font-size:11px}.bar{gap:5px}}
+      </style><div class="bar"><i aria-hidden="true"></i><b id="doing" role="status"></b><span class="target" id="target"></span><span class="meta"><span id="tok"></span><span id="progress"></span><time id="elapsed"></time><button type="button" class="chip" id="open-trace">详情</button><button type="button" class="chip" id="quick-pause">暂停</button></span></div><div class="rail" id="rail" hidden><div class="fill" id="fill"></div></div>`;
+      el.shadowRoot.getElementById('open-trace').onclick=()=>window.dispatchEvent(new CustomEvent('pagepilot:open-trace'));
+      el.shadowRoot.getElementById('quick-pause').onclick=()=>liveRun?.cancel?.();
     }
     el.hidden=false;
     el.toggleAttribute('dark',host.hasAttribute('dark'));
-    const action=run.waiting?.()?'已收到补充要求':s.pending?'正在确认写入':run.reading?.size?'并行处理':labels[run.current]||status;
+    const latestTrace=(s?.trace||[]).at(-1);
+    const action=run.waiting?.()?'已收到补充要求':s.pending?'正在确认写入':run.reading?.size?'并行处理 · '+run.reading.size:labels[run.current]||status;
     const description=el.shadowRoot.getElementById('doing');
     if(description.textContent!==action)description.textContent=action;
-    el.shadowRoot.getElementById('progress').textContent=total&&done<total?done+' / '+total:s.steps+' 步';
+    const targetEl=el.shadowRoot.getElementById('target');
+    targetEl.textContent=latestTrace?.status==='running'&&latestTrace.target?latestTrace.target:'';
+    const tokEl=el.shadowRoot.getElementById('tok');
+    tokEl.textContent=tokens?(fmt(tokens)+(inputs?' · 缓存 '+Math.round(100*hits/inputs)+'%':'')):'';
+    const progText=planTotal&&planDone<planTotal?'阶段 '+planDone+'/'+planTotal:total&&done<total?done+' / '+total:s.steps+' 步';
+    el.shadowRoot.getElementById('progress').textContent=progText;
+    const rail=el.shadowRoot.getElementById('rail'),fill=el.shadowRoot.getElementById('fill');
+    const pct=planTotal?planDone/planTotal:total?done/total:0;
+    rail.hidden=!(planTotal||total);
+    if(!rail.hidden)fill.style.width=Math.max(4,Math.round(pct*100))+'%';
     clock();
   }
   return {render,files,stop};

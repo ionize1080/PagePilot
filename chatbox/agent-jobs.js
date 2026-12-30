@@ -38,8 +38,8 @@ const pagepilotJobs = (() => {
     function index(offset=0){
       return {jobs:s.jobs.slice(offset,offset+12).map(j=>({...summary(j),goal:clip(j.goal,180),inputs:j.inputs})),
         batches:s.batches.map(b=>({key:b.key,total:b.keys.length,skipped:b.skipped,
-          completed:b.keys.filter(k=>find(k).status==='done').length,
-          ...(b.keys.some(k=>needsFormat(b,find(k)))?{next:'Use agent_batch key and repair_hint to clarify the output format.'}:{})})),
+          completed:b.keys.filter(k=>find(k)?.status==='done').length,
+          ...(b.keys.some(k=>{const j=find(k);return j&&needsFormat(b,j);})?{next:'Use agent_batch key and repair_hint to clarify the output format.'}:{})})),
         total:s.jobs.length,outputs:s.outputs.slice(offset,offset+12),totalOutputs:s.outputs.length};
     }
     function memory(key,chunk,offset){
@@ -52,8 +52,8 @@ const pagepilotJobs = (() => {
     }
     // Do not infer uniqueness from incomplete or truncated previews.
     function coverage(keys){
-      const jobs=keys.map(find),done=jobs.filter(j=>j.status==='done');
-      const report={total:keys.length,complete:done.length,unfinished:jobs.length-done.length,
+      const jobs=keys.map(find).filter(Boolean),done=jobs.filter(j=>j.status==='done');
+      const report={total:keys.length,complete:done.length,unfinished:keys.length-done.length,
         uniqueSources:new Set(jobs.flatMap(j=>j.sources.map(f=>f.id))).size};
       if(done.length===keys.length&&jobs.length&&done.every(j=>j.count===1&&j.check==='source_token'&&
           j.preview&&j.preview.length<240&&j.sources.length===1)){
@@ -67,7 +67,7 @@ const pagepilotJobs = (() => {
     function batchPage(key,offset=0,issuesOnly=false){
       const batch=s.batches.find(b=>b.key===key);
       if(!batch)throw Error('批次不存在。请用 agent_memory key=jobs 查看可用批次。');
-      const jobs=batch.keys.map(find).filter(j=>!issuesOnly||j.status!=='done');
+      const jobs=batch.keys.map(find).filter(j=>j&&(!issuesOnly||j.status!=='done'));
       const rows=jobs.slice(offset,offset+12).map(j=>({key:'job:'+j.key,ref:j.sources[0]?.ref,source:j.sources[0]?.name,
         status:j.status,preview:j.preview,error:j.error||undefined}));
       return {key:(issuesOnly?'issues:':'batch:')+key,...coverage(batch.keys),

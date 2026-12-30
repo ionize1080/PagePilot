@@ -3,9 +3,9 @@ const renderer = 'dist/renderer/js/index.TlLbGKvw.js';
 function apply(patch, append) {
   // Localized captions in the visible timeline. Keep exact machine names
   // for the provider, logs, approval dialogue, and hover text.
-  const labels={agent_research:'并行研读',agent_memory:'查阅任务记录',agent_tools:'选择工具',agent_tasks:'执行子任务',agent_batch:'批量处理',
+  const labels={agent_research:'并行研读',agent_memory:'查阅任务记录',agent_tools:'选择工具',agent_plan:'规划任务',agent_tasks:'执行子任务',agent_batch:'批量处理',
     agent_publish:'生成文稿',agent_insert:'插入章节',agent_note:'记录进展',workspace_list:'列出资料',workspace_find:'查找资料',workspace_outline:'查看文件结构',
-    workspace_read:'读取资料',workspace_search:'检索原文',workspace_read_batch:'批量读取',workspace_view:'查看页面或图片',workspace_excel_info:'检查 Excel 版本',
+    workspace_read:'读取资料',workspace_search:'检索原文',workspace_grep:'全文检索',workspace_read_batch:'批量读取',workspace_view:'查看页面或图片',workspace_excel_info:'检查 Excel 版本',
     workspace_excel_read:'读取工作表',workspace_excel_edit:'计算并保存底稿',workspace_analyze:'分析数据',pagepilot_view:'查看 Word 画面',pagepilot_context:'读取 Word 正文',
     pagepilot_read_embedded:'查看内嵌资料',pagepilot_capabilities:'检查 Word 功能',pagepilot_objects:'定位文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象'};
   patch(renderer,'function getToolName(eu){return{query_knowledge_base:',
@@ -20,9 +20,9 @@ function apply(patch, append) {
     'ToolCallPill,{part:eu,summary:pagepilotToolCaption(eu),onClick:()=>nu(');
   append(renderer, '\nfunction pagepilotToolCaption(p){'+
     'if(!/^(agent_|mcp__pagepilot_(workspace|word)__)/.test(p.toolName))return;'+
-    'const r=p.result||{},a=p.args||{},s=r.name||r.sheet||a.sheet||a.title||a.key||(/^[FGD][0-9]+$/.test(a.file_id)?a.file_id:null);'+
+    'const r=p.result||{},a=p.args||{},s=r.name||r.sheet||a.sheet||a.title||a.key||a.query||(/^[FGD][0-9]+$/.test(a.file_id)?a.file_id:null);'+
     'if(typeof s==="string")return s.length>14?s.slice(0,12)+"…":s;'+
-    'if(r.entries?.length)return r.entries.length+" 项";if(r.returned_range)return String(r.returned_range).slice(0,12);'+
+    'if(r.hits?.length)return r.hits.length+" 命中";if(r.entries?.length)return r.entries.length+" 项";if(r.returned_range)return String(r.returned_range).slice(0,12);'+
     'if(r.width&&r.height)return r.width+" × "+r.height;return undefined;}\n');
   const input='dist/renderer/js/InputBox.DH3jG147.js';
   // A stable row in the React composer. Do not replace the textarea,
@@ -57,7 +57,7 @@ function apply(patch, append) {
   const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, '../docs/tool-inventory.json'), 'utf8'));
   append(renderer, '\nconst pagepilotReadOnly = new Set(' + JSON.stringify(catalog.filter(t => t.readOnly).map(t => t.name)) + ');\n');
   require('./patch-session.cjs').apply(patch,append);
-  for (const file of ['agent-context.js','agent-recovery.js','agent-steering.js','agent-research.js','agent-jobs.js','agent-tools.js','agent-harness.js','agent-interface.js','agent-panel.js'])
+  for (const file of ['agent-context.js','agent-recovery.js','agent-pipeline.js','agent-steering.js','agent-research.js','agent-jobs.js','agent-tools.js','agent-harness.js','agent-interface.js','agent-panel.js'])
     append(renderer, '\n' + fs.readFileSync(path.join(__dirname, file), 'utf8'));
 }
 module.exports = { apply };

@@ -8,3 +8,15 @@ Copy-Item (Join-Path $PSScriptRoot 'src\bin\Release\net48\PagePilot.dll') (Join-
 & dotnet build (Join-Path $PSScriptRoot "manager\PagePilot.Manager.csproj") -c Release
 if($LASTEXITCODE -ne 0){throw "Manager build failed"}
 Copy-Item (Join-Path $PSScriptRoot "manager\bin\Release\net48\PagePilot.Manager.exe") (Join-Path $PSScriptRoot "dist")
+
+$cargo=Get-Command cargo -ErrorAction SilentlyContinue
+if($cargo){
+ $rustDir=Join-Path $PSScriptRoot 'native\pagepilot-core'
+ if(Test-Path (Join-Path $rustDir 'Cargo.toml')){
+  & cargo build --release --manifest-path (Join-Path $rustDir 'Cargo.toml')
+  if($LASTEXITCODE -ne 0){throw 'Rust pagepilot-core build failed'}
+  New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'dist\native') | Out-Null
+  Copy-Item (Join-Path $rustDir 'target\release\pagepilot-core.exe') (Join-Path $PSScriptRoot 'dist\native\pagepilot-core.exe') -Force
+ }
+}
+

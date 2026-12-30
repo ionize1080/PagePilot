@@ -51,8 +51,9 @@ const pagepilotContextBudget = (() => {
     if (m.role === 'user') return false;
     return parts(m).every(p => p.type === 'reasoning' || p.type === 'text' && !p.text.trim() ||
       (p.type === 'tool-call' || p.type === 'tool-result') && !p.output?.type?.startsWith('error') &&
-      /^(agent_(research|memory|note|tools|tasks|batch|publish)|mcp__pagepilot_workspace__workspace_(find|list|excel_info|excel_edit|excel_read)|mcp__pagepilot_word__pagepilot_capabilities)$/.test(p.toolName));
+      /^(agent_(research|memory|note|plan|tools|tasks|batch|publish)|mcp__pagepilot_workspace__workspace_(find|list|grep|excel_info|excel_edit|excel_read)|mcp__pagepilot_word__pagepilot_capabilities)$/.test(p.toolName));
   }
+  const prunableRead = /^(?:mcp__pagepilot_workspace__workspace_(?:read|read_batch|search|grep|outline)|mcp__pagepilot_word__pagepilot_context)$/;
   class Budget {
     constructor(messages, { windowSize, output, threshold, estimate, schema, state, summarize, artifact, warmSummary }) {
       const last = messages.findLastIndex(m => m.role === 'user');
@@ -61,7 +62,7 @@ const pagepilotContextBudget = (() => {
       this.user = messages[last];
       this.past = groups(messages.slice(0, last).filter(m => m.role !== 'system')).map(stripMedia);
       this.recent = groups(messages.slice(last + 1).filter(m => m.role !== 'system'));
-      this.window = Math.min(131072, Number(windowSize) > 0 ? Math.floor(windowSize) : 32768);
+      this.window = Math.min(262144, Number(windowSize) > 0 ? Math.floor(windowSize) : 32768);
       this.output = Math.min(Number(output) > 0 ? Math.floor(output) : 8192, Math.floor(this.window * .32));
       this.threshold = Math.max(.5, Math.min(.85, Number(threshold) || .82));
       this.estimate = estimate;
@@ -263,11 +264,17 @@ const pagepilotContextBudget = (() => {
           try{parsed=JSON.parse(info);}catch{}
           if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){
             const record={};
-            // Keep task data parseable even in a small window. A large
-            // low-priority field must not crowd out all the later fields.
+            const fieldBudget=Math.floor(extra*.83);
+            let usedTokens=4;
+            // O(K) incremental budget check instead of O(K^2) full-object re-serialization.
             for(const [key,value] of Object.entries(parsed)){
               if(value==null||value===''||(Array.isArray(value)&&!value.length))continue;
-              if(this.estimate(JSON.stringify({...record,[key]:value}))<=extra*.83)record[key]=value;
+              const chunk=JSON.stringify(key)+':'+JSON.stringify(value)+',';
+              const delta=this.estimate(chunk)+1;
+              if(usedTokens+delta<=fieldBudget){
+                record[key]=value;
+                usedTokens+=delta;
+              }
             }
             info=JSON.stringify(record);
           }
@@ -289,8 +296,40 @@ const pagepilotContextBudget = (() => {
       const target=Math.max(1,Math.min(available,Math.floor(available*this.threshold),
         Math.max(Math.floor(available*.55),Math.floor((this.window*.85-this.output)/this.adjustment)-fixed-this.cost(this.anchor))));
       if(total>target||this.pressure===2){
-        const dropped=[];
+        // DSH-style pre-compaction micro-pruning: trim bulky older read-only tool
+        // payloads into recall stubs before invoking an LLM summary call.
+        const beforePrune=total;
+        let prunedReads=0;
         const tailLimit=Math.floor(target*.50);
+        const pruneList=(list,keepTail)=>{
+          const end=Math.max(0,list.length-keepTail);
+          for(let i=0;i<end&&total>tailLimit;i++){
+            const g=list[i];
+            let changed=false;
+            const next=g.map(m=>m.role!=='tool'?m:{...m,content:parts(m).map(p=>{
+              if(p.type!=='tool-result'||!prunableRead.test(p.toolName||''))return p;
+              const val=p.output?.value;
+              if(!val||val?.truncated||this.cost(p)<600)return p;
+              const raw=encode(val);
+              const key=this.remember(raw);
+              changed=true;
+              const stub={preview:edges(raw,320),truncated:true,pruned:true,length:raw.length,
+                ...(key?{recall:key,via:'agent_memory(key,offset)'}:{guidance:'Re-read a smaller range if needed.'})};
+              return {...p,output:{type:'json',value:stub}};
+            })});
+            if(changed){
+              const delta=weigh(g)-weigh(next);
+              if(delta>0){list[i]=next;total-=delta;prunedReads++;}
+            }
+          }
+        };
+        pruneList(this.past,0);
+        if(total>tailLimit)pruneList(this.recent,1);
+        if(prunedReads){
+          this.state.pruned=(this.state.pruned||0)+prunedReads;
+          this.onCompact?.({kind:'micro-prune',pruned:prunedReads,savedTokens:Math.max(0,beforePrune-total)});
+        }
+        const dropped=[];
         while(total>tailLimit&&(this.past.length||this.recent.length>1)){
           const group=(this.past.length?this.past:this.recent).shift();
           total-=weigh(group);
@@ -324,6 +363,7 @@ const pagepilotContextBudget = (() => {
             }
           }
           this.state.compactions++;
+          this.onCompact?.({kind:'compaction',savedTokens:Math.max(0,beforePrune-total)});
           this.anchor=frame();
           available=room-this.cost(this.anchor);
           // Only a checkpoint may retire pixels that have already been seen.
@@ -365,7 +405,16 @@ const pagepilotContextBudget = (() => {
       }
       const messages=[...this.system,...this.past.flat(),this.anchor,...this.recent.flat()];
       this.candidate={messages,tools,window:this.window};
-      this.lastEstimate = schemaCost + messages.reduce((n, m) => n + this.cost(m), 0);
+      const sysCost=this.system.reduce((n,m)=>n+this.cost(m),0);
+      const msgCost=messages.reduce((n,m)=>n+this.cost(m),0);
+      this.lastEstimate = schemaCost + msgCost;
+      this.state.meter.breakdown={
+        system:Math.ceil(sysCost*this.adjustment),
+        tools:Math.ceil(schemaCost*this.adjustment),
+        history:Math.ceil(Math.max(0,msgCost-sysCost)*this.adjustment),
+        reserve:this.output,
+        window:this.window,
+      };
       if (this.lastEstimate > ceiling) throw Error('压缩后仍无法容纳本轮上下文，任务记录已保留。');
       return { messages, estimated: Math.ceil(this.lastEstimate * this.adjustment), window: this.window, reserve: this.output };
     }

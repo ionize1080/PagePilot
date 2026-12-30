@@ -180,10 +180,14 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Find literal text within ONE chosen file, returning short snippets and locations. No recursive workspace ingestion. scan_units<=500, limit<=20. Follow next_start until complete if a full search is needed; do not claim exhaustive search from a partial batch. Images/scans are not OCR searched.",
+    "description": "Find literal text within ONE chosen file, returning short snippets and locations. Optional case_sensitive and whole_word matching. scan_units<=500, limit<=20. Follow next_start until complete if a full search is needed; do not claim exhaustive search from a partial batch. Images/scans are not OCR searched.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "case_sensitive": {
+          "default": false,
+          "type": "boolean"
+        },
         "expected_revision": {
           "anyOf": [
             {
@@ -213,6 +217,10 @@
           "default": 1,
           "type": "integer"
         },
+        "whole_word": {
+          "default": false,
+          "type": "boolean"
+        },
         "workspace_id": {
           "type": "string"
         }
@@ -230,6 +238,84 @@
       "type": "object"
     },
     "title": "Workspace Search"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Fast multi-file literal content grep across authorized text, code, config, markdown, email, calendar, and subtitle files (accelerated by native Rust engine). Bounded to <=400 files and 2.5s budget; binary PDF/Office/images are skipped (use workspace_search on those). Use extensions (e.g. ['.py','.ts']) or directory_id to narrow scope. context_lines 0..3.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "case_sensitive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "context_lines": {
+          "default": 0,
+          "type": "integer"
+        },
+        "directory_id": {
+          "default": "",
+          "type": "string"
+        },
+        "extensions": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_depth": {
+          "default": 0,
+          "type": "integer"
+        },
+        "max_hits": {
+          "default": 40,
+          "type": "integer"
+        },
+        "max_per_file": {
+          "default": 5,
+          "type": "integer"
+        },
+        "query": {
+          "type": "string"
+        },
+        "whole_word": {
+          "default": false,
+          "type": "boolean"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "workspace_grep",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Workspace Grep"
   },
   {
     "_meta": {

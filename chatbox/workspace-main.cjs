@@ -6,6 +6,24 @@ const { spawn } = require('node:child_process');
 const extensions = ['pdf','txt','md','markdown','html','htm','csv','tsv','json','yaml','yml','xml','log','tex','rtf','doc','docx','docm','xls','xlsx','xlsm','ppt','pptx','pptm','odt','ods','odp','epub','png','jpg','jpeg','webp','gif','bmp','tif','tiff'];
 extensions.push('pps','ppsx','ppsm','pot','potx','potm','dot','dotx','dotm','xlt','xltx','xltm','xlsb','ott','ots','otp','jsonl','ndjson','ini','rst','jfif','avif');
 extensions.push('zip','rar','7z','tar','tgz','gz','xz','bz2','zst','heic','heif','jpe','jp2','j2k','ico','ppm','pgm','pbm','tga','apng');
+extensions.push(
+  'py','pyi','pyw','js','mjs','cjs','ts','mts','cts','jsx','tsx','rs','c','h','cc','cpp','cxx','hpp','hh','hxx',
+  'cs','csx','go','java','kt','kts','scala','swift','rb','php','lua','r','m','mm','dart','zig',
+  'sh','bash','zsh','ps1','psm1','psd1','bat','cmd','sql','proto','graphql','gql','vue','svelte','astro',
+  'css','scss','sass','less','toml','cfg','conf','properties','jsonc','json5','xaml','csproj','fsproj','vbproj','sln','props','targets',
+  'plist','adoc','asciidoc','org','bib','diff','patch','dockerfile','makefile','mk','cmake','gradle','hcl','tf','nix',
+  'eml','mht','mhtml','ics','vcf','srt','vtt','svg','sqlite','sqlite3','db'
+);
+const namedTextFiles = new Set(['dockerfile','makefile','gnumakefile','cmakelists.txt','readme','license','copying','notice','changelog','authors','contributing','gemfile','rakefile','procfile','brewfile','justfile','vagrantfile']);
+function isSupportedFilename(full) {
+  const ext = path.extname(full).slice(1).toLowerCase();
+  return ext ? extensions.includes(ext) : namedTextFiles.has(path.basename(full).toLowerCase());
+}
+function pythonExecutable(root) {
+  const bundled = path.join(root, 'Python/python.exe');
+  if (fs.existsSync(bundled)) return bundled;
+  return process.platform === 'win32' ? bundled : (process.env.PAGEPILOT_PYTHON || 'python3');
+}
 const id = () => crypto.randomBytes(16).toString('hex');
 function atomic(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -33,7 +51,7 @@ function savePreferences(folder, value) {
 class ResultPipe {
   constructor(store,workspace) {
     this.workspace=workspace;
-    const child=this.child=spawn(path.join(store.root,'Python/python.exe'),[path.join(store.root,'bridge/workspace_artifacts.py')],{
+    const child=this.child=spawn(pythonExecutable(store.root),[path.join(store.root,'bridge/workspace_artifacts.py')],{
       windowsHide:true,env:{...process.env,PAGEPILOT_WORKSPACES:store.folder,PYTHONIOENCODING:'utf-8'},stdio:['pipe','pipe','ignore']
     });
     const failed=()=>this.close(Error('本地缓存进程已退出。请核对已保存的任务进度。'));
@@ -284,7 +302,7 @@ class WorkspaceStore {
         }
         const full = fs.realpathSync.native(input), stat = fs.statSync(full);
         if (!stat.isDirectory() && !stat.isFile()) throw Error('不是普通文件');
-        if (stat.isFile() && !extensions.includes(path.extname(full).slice(1).toLowerCase())) throw Error('不支持此文件格式');
+        if (stat.isFile() && !isSupportedFilename(full)) throw Error('不支持此文件格式');
         if (stat.isFile() && stat.size > preferences(this.folder).maxFileMB * 1024 * 1024) throw Error('超过文件大小上限，可在首选项修改');
         let source = data.sources.find(s => s.path.toLowerCase() === full.toLowerCase() && (s.parent || '') === parent);
         if (!source) {
@@ -321,7 +339,7 @@ class WorkspaceStore {
   }
   singleWorker(operation,args){
     return new Promise((resolve, reject) => {
-      const child = spawn(path.join(this.root, 'Python/python.exe'), [path.join(this.root, 'bridge/workspace_files.py')], {
+      const child = spawn(pythonExecutable(this.root), [path.join(this.root, 'bridge/workspace_files.py')], {
         windowsHide: true, env: { ...process.env, PAGEPILOT_WORKSPACES: this.folder, PYTHONIOENCODING: 'utf-8' }, stdio: ['pipe', 'pipe', 'ignore'],
       });
       const chunks = []; let bytes = 0, settled = false;

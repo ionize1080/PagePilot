@@ -69,18 +69,26 @@ window.pagepilotTaskPanel = host => {
   $('trigger').after(button);
   const hint=document.createElement('span');hint.id='agent-hint';hint.hidden=true;hint.setAttribute('role','status');button.after(hint);
   let hintTimer,lastHint='';
-  let serial = 0, task, page = '资料', limit = 24;
+  let serial = 0, task, page = '资料', limit = 24, traceKind = 'all';
   const sections = ['资料','底稿','成果','过程'];
-  const labels = { agent_research:'并行研读', agent_insert:'插入章节', agent_note:'保存笔记', agent_memory:'回查记录',
+  const labels = { agent_research:'并行研读', agent_insert:'插入章节', agent_note:'保存笔记', agent_plan:'规划任务', agent_memory:'回查记录',
     agent_tasks:'执行子任务',agent_batch:'批量处理',agent_publish:'组装文稿',agent_tools:'选择工具', workspace_read:'读取片段', workspace_list:'列出资料',workspace_find:'查找文件',
     workspace_excel_info:'检查 Excel', workspace_excel_read:'读取工作表', workspace_excel_edit:'计算底稿',
-    workspace_view:'查看图片或页面',pagepilot_view:'查看 Word 画面',workspace_read_batch:'分批读取',workspace_outline:'查看资料结构',workspace_search:'查找原文',
-    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象' };
+    workspace_view:'查看图片或页面',pagepilot_view:'查看 Word 画面',workspace_read_batch:'分批读取',workspace_outline:'查看资料结构',workspace_search:'查找原文',workspace_grep:'全文检索',
+    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象',compaction:'上下文压缩','micro-prune':'预裁剪旧读取' };
   const status = { read:'已研读', partial:'待续读', blocked:'需处理', unread:'未研读', sampled:'已读区域' };
   const surface=window.pagepilotInterface(host,labels);
+  const traceChips=$('pp-trace-chips');
+  for(const [id,text] of [['all','全部'],['error','异常'],['write','写入'],['subagent','子任务']]){
+    const chip=document.createElement('button');chip.type='button';chip.textContent=text;
+    chip.setAttribute('aria-pressed',String(traceKind===id));
+    chip.onclick=()=>{traceKind=id;limit=24;list();};
+    traceChips.append(chip);
+  }
   function resetFilter(){
     $('pp-query').value='';
     $('pp-issues').setAttribute('aria-pressed','false');
+    traceKind='all';
     limit=24;
   }
   $('pp-query').oninput=()=>{limit=24;list();};
@@ -93,24 +101,31 @@ window.pagepilotTaskPanel = host => {
     $('agent-tabs').append(b);
   }
   for (let n=0; n<=6; n++) $('agent-count').add(new Option(n?n+' 个':'关闭',n));
+  function fmtMs(ms){return !Number.isFinite(ms)||ms<=0?'':ms<1000?ms+'ms':(ms/1000).toFixed(1)+'s';}
   function list() {
     if ($('agent-page').hidden) return;
     const active = pagepilotAgent.active.get(session());
-    const {sources=[],cells=[],notes=[],log=[],actions=[],jobs=[],outputs=[]} = task || {};
+    const {sources=[],cells=[],notes=[],log=[],actions=[],jobs=[],outputs=[],trace=[]} = task || {};
     const papers=actions.filter(a=>a.status==='saved'&&a.file_id?.startsWith('results:'));
-    const counts = [sources.length,cells.length+papers.length,notes.length+jobs.length+outputs.length,log.length];
+    const processCount=trace.length||log.length;
+    const counts = [sources.length,cells.length+papers.length,notes.length+jobs.length+outputs.length,processCount];
     const query=$('pp-query').value.trim().toLowerCase(),issues=$('pp-issues').getAttribute('aria-pressed')==='true';
-    const filter=issues||query.length>0;
+    const filter=issues||query.length>0||(page==='过程'&&traceKind!=='all');
     let matches=0, rendered=0;
     [...$('agent-tabs').children].forEach((b,i) => {
       b.textContent = sections[i] + (counts[i] ? ' '+counts[i] : '');
       b.setAttribute('aria-pressed', String(page === sections[i]));
     });
+    traceChips.hidden=!(page==='过程'&&trace.length>0);
+    if(!traceChips.hidden){
+      const kinds=['all','error','write','subagent'];
+      [...traceChips.children].forEach((c,i)=>c.setAttribute('aria-pressed',String(traceKind===kinds[i])));
+    }
     const box = $('agent-list');
     const open = new Set([...box.querySelectorAll('details[open]')].map(d=>d.dataset.item));
     const focus = host.shadowRoot.activeElement?.closest('details')?.dataset.item;
     box.replaceChildren();
-    function row(id, title, subtitle, detail, tone='') {
+    function row(id, title, subtitle, detail, tone='', container=box, badges=[]) {
       if(issues&&tone!=='warn'||query&&![title,subtitle,detail].some(s=>String(s).toLowerCase().includes(query)))return;
       if(++matches>limit)return;
       rendered++;
@@ -118,14 +133,21 @@ window.pagepilotTaskPanel = host => {
       const name=document.createElement('span'), state=document.createElement('small'), body=document.createElement('div');
       d.dataset.item=id; d.open=open.has(id);
       name.title=name.textContent=title; state.textContent=subtitle; state.className=tone;
-      body.textContent=detail; head.append(name,state); d.append(head,body); box.append(d);
+      head.append(name);
+      for(const b of badges){
+        if(!b?.text)continue;
+        const pill=document.createElement('em');pill.className='pp-pill'+(b.cls?' '+b.cls:'');pill.textContent=b.text;
+        head.append(pill);
+      }
+      head.append(state);
+      body.textContent=detail; d.append(head,body); container.append(d);
       if (focus === id) head.focus({preventScroll:true});
     }
     const count=counts[sections.indexOf(page)];
     $('pp-filters').hidden=!filter&&count<6;
     if (!count) {
       const p=document.createElement('p');
-      p.textContent=({资料:'列出工作区文件后，可在这里逐份查看研读范围和出处。',底稿:'回读 Excel 后，这里将列出工作表、范围和结果。',成果:'这里显示子任务进度、生成文稿和草稿。',过程:'工具执行后，这里将显示最近 64 条记录。'})[page];box.append(p);
+      p.textContent=({资料:'列出工作区文件后，可在这里逐份查看研读范围和出处。',底稿:'回读 Excel 后，这里将列出工作表、范围和结果。',成果:'这里显示子任务进度、生成文稿和草稿。',过程:'工具执行后，这里将以执行树展示每步调用、耗时与引擎状态。'})[page];box.append(p);
     }
     if (page==='资料') {
       const priority = f => active?.reading?.has(f.ref) ? -1 : ({blocked:0,partial:1,read:2,sampled:2,unread:3})[f.status];
@@ -166,6 +188,41 @@ window.pagepilotTaskPanel = host => {
       for(const j of ordered){
         const label=active?.reading?.has('job:'+j.key)?'处理中':({done:'已完成',queued:'等待中',partial:'待继续',blocked:'需处理'})[j.status];
         row('job:'+j.key,j.key,label,[j.goal,j.inputs.join(' · '),'已保存 '+j.count+' 段',j.location,j.preview,j.error].filter(Boolean).join('\n\n'),j.status==='blocked'?'warn':j.status==='done'?'ok':'');
+      }
+    } else if (trace.length) {
+      // DSH-style hierarchical Execution Trace Tree grouped by step (newest step first)
+      const byStep=new Map();
+      for(const ev of [...trace].reverse()){
+        if(traceKind==='error'&&ev.status!=='error')continue;
+        if(traceKind==='write'&&ev.kind!=='write')continue;
+        if(traceKind==='subagent'&&ev.kind!=='subagent')continue;
+        const stepNo=ev.step||1;
+        if(!byStep.has(stepNo))byStep.set(stepNo,[]);
+        byStep.get(stepNo).push(ev);
+      }
+      const engineBadge={rust:{text:'⚡ Rust',cls:'rust'},subagent:{text:'子任务',cls:'subagent'},excel:{text:'Excel',cls:''},word:{text:'Word',cls:'write'},vision:{text:'视觉',cls:''},cache:{text:'缓存',cls:''}};
+      for(const [stepNo,events] of byStep){
+        if(matches>=limit)break;
+        const header=document.createElement('div');header.className='pp-trace-step';
+        header.textContent='第 '+stepNo+' 步 · '+events.length+' 次操作';
+        const branch=document.createElement('div');branch.className='pp-trace-group';
+        const before=rendered;
+        for(const ev of events){
+          const title=(labels[ev.tool]||ev.tool)+(ev.target?' · '+ev.target:'');
+          const badges=[];
+          if(ev.engine&&engineBadge[ev.engine])badges.push(engineBadge[ev.engine]);
+          else if(ev.kind==='write')badges.push({text:'写入',cls:'write'});
+          if(ev.durationMs)badges.push({text:fmtMs(ev.durationMs),cls:''});
+          const tone=ev.status==='error'?'warn':ev.status==='running'||ev.status==='done'?'ok':'';
+          const stateText=ev.status==='running'?'执行中…':ev.status==='error'?(ev.errorType||'异常'):'✓';
+          const body=[
+            '工具：'+ev.tool+(ev.durationMs?' · 耗时 '+fmtMs(ev.durationMs):''),
+            ev.resultPreview?'结果：'+ev.resultPreview:'',
+            ev.argsPreview?'参数：'+ev.argsPreview:''
+          ].filter(Boolean).join('\n');
+          row('trace:'+ev.id,title,stateText,body,tone,branch,badges);
+        }
+        if(rendered>before)box.append(header,branch);
       }
     } else {
       const groups=[];
@@ -218,6 +275,8 @@ window.pagepilotTaskPanel = host => {
     lines.push('主模型 '+meter.main.calls+' 次 · 实测 '+(meter.main.reported||0)+' 次 · 压力预警 '+(meter.highWater||0)+' 次');
     if(count)lines.push('子任务 '+count+' 次 · 单次峰值 '+fmt(meter.worker.peakTotal)+' · 独立窗口');
     if(meter.summary?.calls)lines.push('摘要模型 '+meter.summary.calls+' 次 · 独立窗口');
+    if(s.engines?.rust)lines.push('⚡ Rust 原生加速执行 '+s.engines.rust+' 次');
+    if(meter.breakdown)lines.push('构成分解 · 系统 '+fmt(meter.breakdown.system)+' · 工具 '+fmt(meter.breakdown.tools)+' · 历史 '+fmt(meter.breakdown.history));
     for(const [label,m] of [['主模型',meter.main],['子任务',meter.worker],['摘要',meter.summary]]){
       if(!m?.cacheInputs)continue;
       lines.push(label+'缓存读取 '+fmt(m.cacheReads)+' / '+fmt(m.cacheInputs)+' · '+
@@ -343,6 +402,7 @@ window.pagepilotTaskPanel = host => {
       else void refresh();
     },65);
   };
-  return {refresh,files:surface.files,connect(){window.addEventListener('pagepilot:task',listener);refresh();},
-    disconnect(){++serial;surface.stop();clearTimeout(frame);frame=null;clearTimeout(hintTimer);window.removeEventListener('pagepilot:task',listener);}};
+  const openTrace=()=>{page='过程';resetFilter();if(!panel.matches(':popover-open'))panel.showPopover();toggle(true);};
+  return {refresh,files:surface.files,connect(){window.addEventListener('pagepilot:task',listener);window.addEventListener('pagepilot:open-trace',openTrace);refresh();},
+    disconnect(){++serial;surface.stop();clearTimeout(frame);frame=null;clearTimeout(hintTimer);window.removeEventListener('pagepilot:task',listener);window.removeEventListener('pagepilot:open-trace',openTrace);}};
 };

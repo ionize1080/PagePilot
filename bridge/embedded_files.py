@@ -58,7 +58,7 @@ def unwrap(data, name='embedded', depth=0):
                     return Path(name).stem + extension, data
         raise ValueError('该 OLE 对象没有可提取的文档流；仅有图标不代表读取了内容。')
     extension = Path(name).suffix.lower()
-    if extension in files.TEXT | files.IMAGES | {'.html', '.htm', '.rtf'}:
+    if extension in files.TEXT_LIKE | files.STRUCTURED_MEDIA | files.IMAGES | {'.html', '.htm', '.rtf'}:
         return Path(name).name, data
     raise ValueError('无法识别嵌入对象的实际文件格式。未启动 OLE 应用。')
 

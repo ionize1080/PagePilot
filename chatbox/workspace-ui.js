@@ -8,6 +8,11 @@
     export: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
     edit: '<path d="m15 4 5 5-11 11H4v-5zM12 7l5 5"/>', move: '<path d="M3 7h6l2 2h10v11H3zM12 3v12m-3-3 3 3 3-3"/>',
     file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/>',
+    code: '<path d="m8 9-4 3 4 3m8-6 4 3-4 3m-5 2 2-10"/>',
+    config: '<path d="M8 4a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2m8-14a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2"/>',
+    database: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
+    subtitle: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h4m2 0h4M7 16h6"/>',
     image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/>',
     back: '<path d="m14 6-6 6 6 6"/>', refresh: '<path d="M20 7v5h-5M4 17v-5h5M5.5 8A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.5-2"/>',
     settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z"/>',
@@ -27,7 +32,7 @@
   class Workspace extends HTMLElement {
     constructor() {
       super(); this.attachShadow({ mode: 'open' }); this.stack = []; this.currentSession = session(); this.request = 0;
-      this.shadowRoot.innerHTML = `<style>${css}</style><button id="trigger" type="button" aria-label="打开参考工作区" aria-expanded="false" aria-controls="panel">${icon('folder')}<span>工作区</span><span id="badge"></span></button><section id="panel" popover="auto" role="dialog" aria-labelledby="title"><header><div class="brand">${icon('folder')}</div><div class="heading"><h2 id="title">参考工作区</h2><div class="subtitle">文件留在本机，AI 按需读取</div></div><button class="icon" id="refresh" aria-label="刷新文件列表" title="刷新">${icon('refresh')}</button><button class="icon" id="close" aria-label="收起工作区" title="收起">${icon('close')}</button></header><nav><button id="add" class="primary">${icon('plus')}添加文件</button><button id="folder">${icon('folder')}选择文件夹</button></nav><div id="body"><div id="crumb"></div><div id="list"></div><button id="more" hidden>显示更多</button></div><div id="prefs" hidden><b>工作区首选项</b><label for="limit">单文件大小上限 <span><input id="limit" type="number" min="1" max="1024" step="1" value="100" aria-label="单文件大小上限，MB"> MB</span></label><p>默认 100 MB，适用于新添加和已选文件。大文件仅在需要时分段读取。</p><button id="save">保存首选项</button><p class="support">PDF · Word · Excel · PowerPoint<br>Markdown · HTML · 文本 · 图片<br>图片与扫描页需要支持视觉的模型。</p></div><div id="status" role="status" aria-live="polite"></div><footer><span class="dot"></span><span class="hint">原文保留 · 按需读取</span><button id="settings" class="icon" aria-label="工作区首选项" title="首选项">${icon('settings')}</button></footer></section>`;
+      this.shadowRoot.innerHTML = `<style>${css}</style><button id="trigger" type="button" aria-label="打开参考工作区" aria-expanded="false" aria-controls="panel">${icon('folder')}<span>工作区</span><span id="badge"></span></button><section id="panel" popover="auto" role="dialog" aria-labelledby="title"><header><div class="brand">${icon('folder')}</div><div class="heading"><h2 id="title">参考工作区</h2><div class="subtitle">文件留在本机，AI 按需读取</div></div><button class="icon" id="refresh" aria-label="刷新文件列表" title="刷新">${icon('refresh')}</button><button class="icon" id="close" aria-label="收起工作区" title="收起">${icon('close')}</button></header><nav><button id="add" class="primary">${icon('plus')}添加文件</button><button id="folder">${icon('folder')}选择文件夹</button></nav><div id="body"><div id="crumb"></div><div id="list"></div><button id="more" hidden>显示更多</button></div><div id="prefs" hidden><b>工作区首选项</b><label for="limit">单文件大小上限 <span><input id="limit" type="number" min="1" max="1024" step="1" value="100" aria-label="单文件大小上限，MB"> MB</span></label><p>默认 100 MB，适用于新添加和已选文件。大文件仅在需要时分段读取。</p><button id="save">保存首选项</button><p class="support">PDF · Word · Excel · PowerPoint · 压缩包<br>代码源码（Py/TS/JS/Rust/C/C++/C#/Go/Java/SQL 等）<br>配置与数据（JSON/YAML/TOML/XML/CSV/SQLite）<br>邮件/日历/字幕/SVG/Markdown/HTML · 图片<br>图片与扫描页需要支持视觉的模型。</p></div><div id="status" role="status" aria-live="polite"></div><footer><span class="dot"></span><span class="hint">原文保留 · 按需读取</span><button id="settings" class="icon" aria-label="工作区首选项" title="首选项">${icon('settings')}</button></footer></section>`;
       this.$('trigger').onclick = () => this.$('panel').togglePopover();
       this.selection = new Set();
       this.shadowRoot.querySelector('style').textContent += `nav button{padding:6px 7px;white-space:nowrap}.row[aria-selected=true]{background:#1764db15}.row[data-drop=inside],#crumb [data-drop=inside]{outline:2px solid var(--blue);outline-offset:-2px}.row[data-drop=before]{box-shadow:0 -2px 0 var(--blue)}.row[data-drop=after]{box-shadow:0 2px 0 var(--blue)}.actions{display:flex;gap:0}.actions button{width:26px;padding:5px}.actions svg{width:15px;height:15px}#organize{padding:8px 17px 15px}#organize[hidden]{display:none}#organize input,#organize select{width:100%;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--field);color:inherit;margin:10px 0}#organize .form-actions{display:flex;justify-content:flex-end;gap:5px}#organize .primary{background:var(--blue);color:var(--field)}#crumb{flex-wrap:wrap}#crumb button{min-height:26px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;padding:4px 6px}#body[data-drop=inside]{outline:2px dashed var(--blue);outline-offset:-2px}`;
@@ -131,9 +136,12 @@
         breadcrumbs.forEach((entry,index)=>{const button=document.createElement('button');button.textContent=entry.name;button.title=entry.virtual?'可拖到此处':entry.name;button.onclick=()=>{this.stack=this.stack.slice(0,index);this.refresh();};if(entry.virtual){button.ondragover=e=>this.dragOver(e,button,entry.id);button.ondrop=e=>this.drop(e,entry.id);}crumb.append(button);});
         const list = this.$('list'); if (!append) list.replaceChildren();
         if (!value.entries.length && !cursor) { const empty = document.createElement('div'); empty.id = 'empty'; empty.innerHTML = `<div class="large">${icon('folder')}</div><b>${directory ? '这个文件夹里没有可见文件' : '把参考资料放在这里'}</b><p>${directory ? '可返回上一级继续浏览' : '拖入文件，或选择本机文件夹<br>无需整理上传，按问题读取所需内容'}</p>`; list.append(empty); }
+        const hintEl = this.shadowRoot.querySelector('footer .hint');
+        if (hintEl) hintEl.textContent = value.engine === 'rust' ? '⚡ Rust 加速 · 原文保留 · 按需读取' : '原文保留 · 按需读取';
         for (const entry of value.entries) {
           const row = document.createElement('div'); row.className = 'row'; row.dataset.kind = entry.kind;
           row.dataset.ext=entry.kind==='folder'?'folder':entry.name.split('.').at(-1).toLowerCase().slice(0,8);
+          if(entry.category)row.dataset.category=entry.category;
           row.dataset.id=entry.id;row.tabIndex=0;row.setAttribute('aria-selected',String(this.selection.has(entry.id)));
           const movable = !entry.member && (!entry.generated || entry.kind === 'file');
           const browsable=entry.kind==='folder'||entry.archive&&!entry.overLimit&&!entry.unavailable;
@@ -144,12 +152,20 @@
           row.ondragstart=e=>{if(!movable){e.preventDefault();return;}const ids=this.selection.has(entry.id)?[...this.selection]:[entry.id];e.dataTransfer.setData('application/x-pagepilot-entry',JSON.stringify({session:selected,ids}));e.dataTransfer.effectAllowed='copyMove';};
           row.ondragover=e=>{const box=row.getBoundingClientRect(),ratio=(e.clientY-box.top)/box.height;const place=entry.virtual&&ratio>.23&&ratio<.77?'inside':ratio<.5?'before':'after';if(entry.generated&&!entry.virtual)return;this.dragOver(e,row,place==='inside'?entry.id:this.virtualParent(),place);};
           row.ondrop=e=>{const placement=row.dataset.drop;if(placement)this.drop(e,placement==='inside'?entry.id:this.virtualParent(),placement==='before'?entry.id:'',placement==='after'?entry.id:'');};
-          const mark = document.createElement('span'); mark.className = 'fileicon'; mark.innerHTML = icon(entry.kind === 'folder' ? 'folder' : entry.vision && entry.extension !== '.pdf' ? 'image' : 'file');
+          const iconName = entry.kind === 'folder' ? 'folder' :
+            entry.category === 'code' ? 'code' :
+            entry.category === 'config' ? 'config' :
+            entry.category === 'database' ? 'database' :
+            entry.category === 'communication' ? 'mail' :
+            entry.category === 'subtitle' ? 'subtitle' :
+            entry.vision && entry.extension !== '.pdf' ? 'image' : 'file';
+          const mark = document.createElement('span'); mark.className = 'fileicon'; mark.innerHTML = icon(iconName);
           const detail = document.createElement(browsable ? 'button' : 'div'); detail.className = 'detail'; detail.title = entry.name;
           const name = document.createElement('span'); name.className = 'name'; name.textContent = entry.name;
           const meta = document.createElement('span'); meta.className = 'meta';
           const issue = entry.unavailable ? '文件已移动或不可用' : entry.overLimit ? '超过大小上限' : !entry.supported ? '此格式暂不支持' : '';
-          meta.textContent = issue || (entry.virtual ? '虚拟文件夹 · 拖入整理' : entry.kind === 'folder' ? '本机文件夹 · 点击浏览' : `${entry.size < 1048576 ? (entry.size / 1024).toFixed(1) + ' KB' : (entry.size / 1048576).toFixed(1) + ' MB'} · ${entry.vision ? '支持视觉读取' : '按需读取'}`);
+          const catLabel = { code:'代码符号解析', config:'结构化配置', database:'SQLite 只读库', communication:'邮件/日程', subtitle:'字幕文本', vector:'SVG 矢量文本' }[entry.category];
+          meta.textContent = issue || (entry.virtual ? '虚拟文件夹 · 拖入整理' : entry.kind === 'folder' ? '本机文件夹 · 点击浏览' : `${entry.size < 1048576 ? (entry.size / 1024).toFixed(1) + ' KB' : (entry.size / 1048576).toFixed(1) + ' MB'} · ${entry.vision ? '支持视觉读取' : catLabel || '按需读取'}`);
           if (issue) meta.classList.add('warning');
           else if(entry.archive) meta.textContent='压缩包 · 点击查看内容';
           else if(entry.member) meta.textContent='包内文件 · '+meta.textContent;
