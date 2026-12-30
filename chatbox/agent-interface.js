@@ -25,7 +25,7 @@ window.pagepilotInterface=(host,labels)=>{
     #panel nav{gap:6px;padding:1px 14px 10px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
     #panel nav button{padding:4px;gap:4px;min-height:31px;color:var(--text);border-radius:8px}
     #panel nav button svg{width:15px;height:15px}
-    #panel nav #add{background:#126d61;color:white;border-color:transparent}#panel nav #add:hover,#agent-controls #agent-resume:hover{background:#0c574d}
+    #panel nav #add,#panel #save{background:#126d61;color:white;border-color:transparent}#panel nav #add:hover,#panel #save:hover,#agent-controls #agent-resume:hover{background:#0c574d}
     #body{max-height:min(430px,55vh);min-height:50px;margin:0 10px}
     #panel #crumb{gap:2px;padding:0 4px 4px;position:sticky;top:0;z-index:2;background:var(--surface);white-space:nowrap;overflow:auto;scrollbar-width:thin}
     #crumb button{font-size:11px;min-height:24px;padding:2px 5px}

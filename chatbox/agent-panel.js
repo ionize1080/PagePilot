@@ -75,7 +75,7 @@ window.pagepilotTaskPanel = host => {
     agent_tasks:'执行子任务',agent_batch:'批量处理',agent_publish:'组装文稿',agent_tools:'选择工具', workspace_read:'读取片段', workspace_list:'列出资料',workspace_find:'查找文件',
     workspace_excel_info:'检查 Excel', workspace_excel_read:'读取工作表', workspace_excel_edit:'计算底稿',
     workspace_view:'查看图片或页面',pagepilot_view:'查看 Word 画面',workspace_read_batch:'分批读取',workspace_outline:'查看资料结构',workspace_search:'查找原文',workspace_grep:'全文检索',
-    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象',compaction:'上下文压缩','micro-prune':'预裁剪旧读取' };
+    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象',compaction:'上下文压缩','micro-prune':'预裁剪旧读取' };
   const status = { read:'已研读', partial:'待续读', blocked:'需处理', unread:'未研读', sampled:'已读区域' };
   const surface=window.pagepilotInterface(host,labels);
   const traceChips=$('pp-trace-chips');
@@ -319,13 +319,13 @@ window.pagepilotTaskPanel = host => {
     $('agent-changes').textContent=changes.map(u=>(u.delivered?'已交给模型':'等待接收')+' · '+u.text).join('\n');
     if(live&&latest&&lastHint!==latest.time+':'+latest.delivered){
       lastHint=latest.time+':'+latest.delivered;
-      const box=document.querySelector('[data-testid=message-input]')?.getBoundingClientRect();
+      const box=(document.querySelector('[data-pp-composer]')||document.querySelector('[data-testid=message-input]'))?.getBoundingClientRect();
       hint.textContent=latest.delivered?'补充要求已交给模型':'已收到补充要求，等待当前步骤结束';
       hint.style.left=Math.max(12,Math.min(box?.left||12,innerWidth-250))+'px';
       hint.style.bottom=Math.max(14,innerHeight-(box?.top||innerHeight-90)+6)+'px';
       hint.hidden=false;clearTimeout(hintTimer);hintTimer=setTimeout(()=>{hint.hidden=true;},3000);
     }
-    $('agent-goal').textContent=(s?.plan||s?.goal||(s?.short?'本次简短回答':'从对话输入框发送研究任务')).split('\n')[0];
+    $('agent-goal').textContent=((s?.planItems?.length?s.goal:s?.plan)||s?.goal||(s?.short?'本次简短回答':'从对话输入框发送研究任务')).split('\n')[0];
     $('agent-full').textContent=[s?.plan,s?.goal].filter(Boolean).join('\n\n')||(s?.short?'仅在当前窗口临时显示用量。简短问答不会覆盖已有长任务。':'例如，请分批研读工作区资料，用 Excel 底稿核验关键数字，并分章撰写带出处的报告。');
     const handoffs=(s?.handoffs?.steps||0)+(s?.handoffs?.readers||0);
     $('agent-detail').textContent=s?['已执行 '+s.steps+' 步',!s.jobs?.length&&s.segments?'研读 '+s.segments+' 段':'',
