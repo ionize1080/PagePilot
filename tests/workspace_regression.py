@@ -164,6 +164,23 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('5',result['results'][0]['units'][-1]['text'])
         self.assertEqual(result['incomplete_requests'],[2])
         self.assertEqual(result['results'][1]['next']['start'],4)
+    def test_08_single_read_budget(self):
+        (self.source/'handover.txt').write_text('id\nnew\n15\nold\nEND',encoding='utf8')
+        full=self.read('handover.txt')
+        self.assertEqual(full['units'][-1]['text'],'END')
+        self.assertIsNone(full['next'])
+        self.assertEqual(self.read('handover.txt',count=3)['next'],dict(start=4,offset=0))
+        (self.source/'many.txt').write_text('\n'.join(str(i) for i in range(20)),encoding='utf8')
+        self.assertEqual(self.read('many.txt')['next'],dict(start=17,offset=0))
+        text=''.join(str(i%7) for i in range(6050))
+        (self.source/'wide.txt').write_text(text,encoding='utf8')
+        first=self.read('wide.txt')
+        self.assertEqual(first['chars'],6000)
+        self.assertIsNotNone(first['next'])
+        tail=self.read('wide.txt',expected_revision=first['revision'],**first['next'])
+        self.assertEqual(tail['chars'],50)
+        self.assertEqual(''.join(u['text'] for u in first['units']+tail['units']),text)
+        self.assertIsNone(tail['next'])
     def test_09_size_limit(self):
         file = self.source / 'large.txt'
         with file.open('wb') as f: f.truncate(101 * 1024 * 1024)

@@ -715,7 +715,7 @@ def html_text(content):
     return ''.join(parser.parts).strip()
 
 
-def read_file(workspace_id, file_id, start=1, count=3, max_chars=6000, offset=0, expected_revision=None):
+def read_file(workspace_id, file_id, start=1, count=16, max_chars=6000, offset=0, expected_revision=None):
     if not all(type(x) is int for x in (start, count, max_chars, offset)) or start < 1 or not 1 <= count <= 50 or not 256 <= max_chars <= MAX_CHARS or offset < 0:
         raise ValueError('读取范围无效。count ≤ 50，max_chars 为 256–16000。')
     path, stamp = validated(workspace_id, file_id, expected_revision)

@@ -2,7 +2,22 @@
 // Additional paid scenarios with deterministic independent oracles.
 // Electron tests/desktop-upgrade.cjs --qwen-live --hard
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const cases=[
+// Add --handover to exercise a strictly serial traversal under the same call ceiling.
+function handover(){
+  const keys=['M84','K26','T90','D52','C18','V75','H24','N51','S03','J69','W16','B37'];
+  const qty=[23,118,-27,36,58,-13,104,96,-47,26,211,-38];
+  const source={},codes=keys.map((_,i)=>'T'+(125+i*47));
+  for(const key of [...keys].sort()){
+    const i=keys.indexOf(key),next=keys[i+1]||'END',old=keys.at(i-2);
+    source[key+'.txt']=['交接单 '+key,'临时草案调整 +'+(709+i)+' 箱，已撤回，不得计入。',
+      '复核码 '+codes[i]+'，签字生效的实际调整 '+(qty[i]>0?'+':'')+qty[i]+' 箱。',
+      '已作废的旧流转指向 '+old+'。','最终交接到 '+next+'。'].join('\n');
+  }
+  return {name:'handover',source,order:keys.map(k=>k+'.txt'),
+    prompt:'严格从 M84.txt 开始，逐单追踪最终交接链，遇到 END 即结束。每步用 workspace_read 只读当前一单，读到最终交接编号后再决定下一单，禁止提前读、批读、搜索和推测编号。起始 600 箱，只算签字生效的调整。列出每步的编号、实际调整、复核码和结余。最后一行给出 ROUTE=以短横线连接的编号序列 STOCK=最终箱数，不带单位。',
+    expected:['ROUTE='+keys.join('-'),'STOCK=1147',...codes]};
+}
+const cases=process.argv.includes('--handover')?[handover()]:[
   {name:'settlement',source:{
     'rules.txt':'生效文件必须有 SIGNED，DRAFT 和 VOID 永远忽略。对每个交易编号先过滤无效行，再取最大版本号。同号同版重复行只计算一次。EUR 统一乘 8 转成人民币。仅扣除采用的有效交易上已确认的退款，退款原币计。按交易最终区域汇总。规则编号 RN-84。',
     'before.txt':'id|version|area|currency|amount|status\nA|1|北|CNY|1800|SIGNED\nB|1|南|EUR|125|SIGNED\nC|1|南|CNY|740|SIGNED\nD|1|北|CNY|11900|VOID',
@@ -46,20 +61,22 @@ async function test({js,qa,wait,until,send,log}){
     const prior=await js('desktopQA.runs||0');
     await js(qa+'.querySelector("#trigger").click()');await wait(300);
     await js(qa+'.querySelector("#add").click()');
-    await until(()=>js(qa+'.querySelectorAll(".row").length===5'),'five sources');
+    const size=Object.keys(c.source).length;
+    await until(()=>js(qa+'.querySelectorAll(".row").length==='+size),size+' sources');
     await js(qa+'.querySelector("#close").click()');
-    await send('只读测试。列出并完整读取本聊天工作区所有五个文件。只在聊天中回答，不创建底稿、不写入文件或读取当前 Word。'+c.prompt);
+    await send('只读测试。列出并完整读取本聊天工作区所有'+(c.order?'交接单':'五个文件')+'。只在聊天中回答，不创建底稿、不写入文件或读取当前 Word。'+c.prompt);
     await until(()=>js('(desktopQA.runs||0)>'+prior),'started '+c.name,30000);
-    await until(()=>js('!desktopQA.current()'),'finished '+c.name,180000);
+    await until(()=>js('!desktopQA.current()'),'finished '+c.name,c.order?390000:180000);
     await wait(550);
-    const row=await js('(async()=>{const s=desktopQA.last,m=(await desktopQA.history()).messages.at(-1);return {status:s.status,steps:s.steps,tools:s.trace.map(x=>x.tool),seen:s.sources.map(x=>[x.name,x.status,!!x.fullText]),writes:s.actions.length+s.outputs.length,asked:s.decisionCounts.shown,answer:m.contentParts.filter(x=>x.type==="text").map(x=>x.text).join("")}})()');
+    const row=await js('(async()=>{const s=desktopQA.last,m=(await desktopQA.history()).messages.at(-1);return {status:s.status,steps:s.steps,tools:s.trace.map(x=>x.tool),order:s.trace.filter(x=>x.tool==="workspace_read").map(x=>x.target),seen:s.sources.map(x=>[x.name,x.status,!!x.fullText]),writes:s.actions.length+s.outputs.length,asked:s.decisionCounts.shown,answer:m.contentParts.filter(x=>x.type==="text").map(x=>x.text).join("")}})()');
     const norm=v=>v.replace(/[\u0060*，,\s]/g,'').toUpperCase();
     const missing=c.expected.filter(x=>!norm(row.answer).includes(norm(x)));
-    const pass=!missing.length&&row.status==='done'&&row.asked===0&&row.writes===0&&row.seen.length===5&&row.seen.every(v=>v[1]==='read'||v[2]);
+    const pass=!missing.length&&row.status==='done'&&row.asked===0&&row.writes===0&&row.seen.length===size&&
+      (!c.order||JSON.stringify(row.order)===JSON.stringify(c.order))&&row.seen.every(v=>v[1]==='read'||v[2]);
     log('OBS '+JSON.stringify({id:c.name,pass,missing,...row}));checks.push(pass);
     selected++;
   }
-  assert.deepEqual(checks,[true,true,true]);
+  assert.deepEqual(checks,cases.map(()=>true));
   log('PASS hard evidence, coverage, conflict, arithmetic and no popup');
 }
 module.exports={files,test};
