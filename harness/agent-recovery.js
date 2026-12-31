@@ -192,20 +192,28 @@ const pagepilotRecovery=(()=>{
           'The previous step produced no usable answer. Try a smaller read-only operation, inspect your saved progress or give a concise verified answer. Avoid repeating the previous request. No edits may be replayed.'};
       }
       const unfinished=s.jobs.filter(j=>j.status!=='done');
+      const openPlan=(s.planItems||[]).filter(p=>p.status==='pending'||p.status==='in_progress');
+      const stale=!!s.planStale&&!!s.planItems?.length;
       const prohibited=['canceled','access','uncertain','space','changed','vision','throttle'];
       const retryable=failed.length&&failed.some(f=>!prohibited.includes(f.type));
       const open=unfinished.filter(j=>j.status!=='blocked'||!prohibited.includes(classify(j.error)));
-      if(measured&&!media&&(open.length||retryable)&&!failed.some(f=>prohibited.includes(f.type))&&repairs<(open.length?2:1)){
+      if(measured&&!media&&(open.length||openPlan.length||stale||retryable)&&!failed.some(f=>prohibited.includes(f.type))&&repairs<(open.length||openPlan.length||stale?2:1)){
         // Give the coordinator a chance to correct its plan. It may choose a
         // different tool, report a real limitation or ask a necessary question.
         repairs++;
-        record('unfinished','redirect');
+        record(openPlan.length&&!open.length?'plan-verify':'unfinished','redirect');
         return {next:'Before ending, review the unresolved work. '+(open.length?
-          open.length+' delegated items unfinished. Inspect agent_memory jobs or batch:name. Resume only missing work and recheck coverage. ':
-          'The preceding tool operation failed. Consult its result and consider a different valid method. ')+
+          open.length+' delegated items unfinished. Inspect agent_memory jobs or batch:name. Resume only missing work and recheck coverage. ':'')+
+          (openPlan.length?openPlan.length+' planned milestone(s) still open ('+openPlan.slice(0,4).map(p=>p.id+':'+p.title).join('; ')+'). Complete them or update their status via agent_plan with verified evidence or explicit block reason. ':'')+
+          (stale?'The user revised the goal. Reconcile existing milestones with agent_plan and preserve previous evidence. ':'')+
+          (!open.length&&!openPlan.length&&!stale?'The preceding tool operation failed. Consult its result and consider a different valid method. ':'')+
           'Continue authorized independent work if feasible. Never repeat a refused or uncertain edit, bypass a permission, or guess missing data. If blocked or intentionally superseded, give the concrete gap without repeating your previous answer.',review:true};
       }
       if(unfinished.length)return halt(unfinished.length+' 个子任务未完成，请在长任务面板复核。');
+      if(stale)return halt('计划尚未按新目标核对，请检查后继续。');
+      if(openPlan.length)return halt('仍有 '+openPlan.length+' 个计划步骤未完成，请核对后继续。');
+      const blocked=(s.planItems||[]).filter(p=>p.status==='blocked');
+      if(blocked.length)return halt(blocked.length+' 个计划步骤受阻。'+(blocked[0].evidence||'').slice(0,150));
       if(['error','length','tool-calls'].includes(reason))return halt('本轮输出不完整，已保留进度。');
       return {};
     }

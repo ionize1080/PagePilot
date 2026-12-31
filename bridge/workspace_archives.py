@@ -200,3 +200,13 @@ def member(files,workspace_id,identifier,expected_revision,check_only=False):
         _cache[cache_key]=target
         return target,rev
     raise ValueError('压缩包成员已不存在。')
+
+
+def clear_members():
+    # A persistent process may serve different workspaces. Archive extraction
+    # is scoped to a single request, including all reads in a batch.
+    global _temp
+    _cache.clear()
+    if _temp is not None:
+        _temp.cleanup()
+        _temp = None

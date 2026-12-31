@@ -12,7 +12,7 @@ window.pagepilotTaskPanel = host => {
     '<button id="agent-toggle" aria-pressed="false" aria-controls="agent-page">长任务<span id="agent-status"></span></button></div>' +
     '<div id="agent-page" hidden><div class="overview"><div class="task-head"><b id="agent-stage"></b><span id="agent-time"></span></div>' +
     '<details id="agent-plan"><summary id="agent-goal"></summary><div id="agent-full"></div></details>' +
-    '<div id="agent-changes" role="status" hidden></div><div id="agent-detail" role="status"></div><div class="meter"><span id="agent-basis">上下文估计</span><span id="agent-ratio"></span></div>' +
+    '<details id="agent-changes" hidden><summary></summary><div></div></details><div id="agent-detail" role="status"></div><div class="meter"><span id="agent-basis">上下文估计</span><span id="agent-ratio"></span></div>' +
     '<div class="track"><span id="agent-load"></span><span id="agent-reserve"></span></div>' +
     '<div class="meter"><span id="agent-compact"></span><span id="agent-output"></span></div>' +
     '<details id="agent-usage" hidden><summary><span id="agent-usage-caption"></span><span id="agent-trend" aria-hidden="true"></span></summary>'+
@@ -24,8 +24,8 @@ window.pagepilotTaskPanel = host => {
     '<div id="agent-help" hidden>模型按需分派子任务，简单问题可直接回答。并发数是上限，设为关闭可禁用子任务。按调用计费，下次发送生效。</div>';
   const style = document.createElement('style');
   style.textContent = [
-    '#agent{--mint:#13745f;--tint:#12816a0f;font-size:12px;margin:0 14px 11px;min-height:0}',
-    ':host([dark]) #agent{--mint:#73d7bf;--tint:#44c49c14}#agent [hidden],#panel.agent-view :is(nav,#prefs,#body,#organize,footer){display:none!important}',
+    '#agent{--mint:#3666cb;--tint:#4176e60f;font-size:12px;margin:0 14px 11px;min-height:0}',
+    ':host([dark]) #agent{--mint:#91b7ff;--tint:#4176e614}#agent [hidden],#panel.agent-view :is(nav,#prefs,#body,#organize,footer){display:none!important}',
     '#agent .switch{display:flex;padding:3px;border-radius:11px;background:var(--hover);border:1px solid var(--line)}',
     '#agent .switch button{flex:1;font-size:12px;padding:3px;min-height:27px;color:var(--muted)}',
     '#agent .switch [aria-pressed=true]{color:inherit;background:var(--field);box-shadow:0 1px 4px #0001;font-weight:600;border-radius:8px}',
@@ -40,7 +40,6 @@ window.pagepilotTaskPanel = host => {
     '#agent details>div,#agent-warning{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;color:var(--muted);padding:5px 0}',
     '#agent-detail{font-size:11px;margin:8px 0 12px;font-variant-numeric:tabular-nums}',
     '#agent-changes{border-left:2px solid var(--mint);margin-top:6px;padding-left:7px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:74px;overflow:auto;font-size:11px}',
-    '#agent-hint{position:fixed;z-index:1000;pointer-events:none;font-size:12px;color:var(--mint,#147961);background:var(--field);border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 12px #0001;padding:5px 10px;max-width:calc(100vw - 36px);overflow-wrap:anywhere}',
     '#agent-usage{margin-top:7px;font-variant-numeric:tabular-nums;font-size:11px}#agent-usage summary{overflow:hidden}#agent-trend{display:inline-flex;float:right;height:17px;align-items:end;gap:1px;max-width:46%;overflow:hidden}',
     '#agent-trend i{width:4px;border-radius:1px;background:var(--mint)}#agent-trend i.cut{background:#c58135}#agent-trend i.estimated{opacity:.4}',
     '#agent-usage-body{font-size:11px;max-height:182px;overflow:auto;scrollbar-width:thin}#agent-usage-body table{margin-top:6px;width:100%;text-align:right;font-size:10px;border-collapse:collapse}#agent-usage-body th{background:var(--surface);position:sticky;top:0}#agent-usage-body :is(th,td){padding:3px 2px;border-bottom:1px solid var(--line)}',
@@ -55,7 +54,8 @@ window.pagepilotTaskPanel = host => {
     '#agent-controls label{margin:0;gap:6px;margin-right:auto;font-size:11px}#agent-count{border:1px solid var(--line);background:var(--field);color:inherit;border-radius:7px;padding:4px}',
     '#agent-clear{color:var(--muted)}#agent-controls button{min-height:28px;padding:5px 9px;font-size:11px}',
     '#agent-pause,#agent-resume{background:#147961;color:white}#agent-pause:hover,#agent-resume:hover{background:#10614e}#agent-help{line-height:1.45;margin-top:8px}',
-    '#agent-run{width:29px;height:29px;min-height:0;padding:3px;margin-left:3px;border-radius:9px;color:var(--muted);position:relative}',
+    '#agent-run{height:30px;white-space:nowrap;min-height:0;padding:3px 6px;font-size:12px;gap:4px;border-radius:9px;color:var(--muted);position:relative}',
+    '#trigger{border-color:transparent}#trigger:hover,#agent-run:hover{background:var(--low)}@media(max-width:335px){#agent-run{font-size:0;gap:0}#trigger{padding-inline:4px}}',
     '#agent-run.live{color:var(--blue);background:var(--hover)}#agent-run.live:after{content:"";position:absolute;right:2px;top:2px;width:6px;height:6px;border-radius:50%;background:#1ca47e}',
     '@media(max-height:520px){#agent-help,#panel.agent-view header .subtitle{display:none}#panel.agent-view header{padding-top:5px;padding-bottom:4px}#agent-controls{margin-top:3px;padding-top:3px}}',
     '@media(max-width:380px){#agent{margin-inline:9px}#agent-list summary{font-size:11px}.overview{padding:10px}}'
@@ -66,21 +66,40 @@ window.pagepilotTaskPanel = host => {
   button.id = 'agent-run'; button.type = 'button';
   button.title = '长任务进度'; button.setAttribute('aria-label', button.title);
   button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h11M9 12h6M9 19h5M3 5l1 1 2-2M3 12l1 1 2-2M3 19h2"/><circle cx="19" cy="16" r="4"/><path d="M19 14v2l1 1"/></svg>';
+  button.append('任务');
   $('trigger').after(button);
-  const hint=document.createElement('span');hint.id='agent-hint';hint.hidden=true;hint.setAttribute('role','status');button.after(hint);
-  let hintTimer,lastHint='';
-  let serial = 0, task, page = '资料', limit = 24;
+  function mountTools(){
+    const slot=host.parentElement;
+    if(slot?.id==='pagepilot-toolbar-slot'&&!slot.querySelector('[aria-label="更多工具"]')){
+      const more=document.createElement('button');
+      more.type='button';more.title='更多工具';more.setAttribute('aria-label',more.title);
+      more.textContent='•••';more.setAttribute('aria-expanded','false');
+      const expand=open=>{slot.toggleAttribute('expanded',open);more.setAttribute('aria-expanded',String(open));};
+      more.onclick=()=>expand(!slot.hasAttribute('expanded'));
+      more.onkeydown=e=>{if(e.key==='Escape')expand(false);};
+      slot.append(more);
+    }
+  }
+  let serial = 0, task, page = '资料', limit = 24, traceKind = 'all';
   const sections = ['资料','底稿','成果','过程'];
-  const labels = { agent_research:'并行研读', agent_insert:'插入章节', agent_note:'保存笔记', agent_memory:'回查记录',
+  const labels = { agent_ask:'确认任务信息',agent_research:'并行研读', agent_insert:'插入章节', agent_note:'保存笔记', agent_plan:'规划任务', agent_memory:'回查记录',
     agent_tasks:'执行子任务',agent_batch:'批量处理',agent_publish:'组装文稿',agent_tools:'选择工具', workspace_read:'读取片段', workspace_list:'列出资料',workspace_find:'查找文件',
     workspace_excel_info:'检查 Excel', workspace_excel_read:'读取工作表', workspace_excel_edit:'计算底稿',
-    workspace_view:'查看图片或页面',pagepilot_view:'查看 Word 画面',workspace_read_batch:'分批读取',workspace_outline:'查看资料结构',workspace_search:'查找原文',
-    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象' };
+    workspace_view:'查看图片或页面',pagepilot_view:'查看 Word 画面',workspace_read_batch:'分批读取',workspace_outline:'查看资料结构',workspace_search:'查找原文',workspace_grep:'全文检索',
+    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象',compaction:'上下文压缩','micro-prune':'预裁剪旧读取' };
   const status = { read:'已研读', partial:'待续读', blocked:'需处理', unread:'未研读', sampled:'已读区域' };
   const surface=window.pagepilotInterface(host,labels);
+  const traceChips=$('pp-trace-chips');
+  for(const [id,text] of [['all','全部'],['error','异常'],['write','写入'],['subagent','子任务']]){
+    const chip=document.createElement('button');chip.type='button';chip.textContent=text;
+    chip.setAttribute('aria-pressed',String(traceKind===id));
+    chip.onclick=()=>{traceKind=id;limit=24;list();};
+    traceChips.append(chip);
+  }
   function resetFilter(){
     $('pp-query').value='';
     $('pp-issues').setAttribute('aria-pressed','false');
+    traceKind='all';
     limit=24;
   }
   $('pp-query').oninput=()=>{limit=24;list();};
@@ -93,24 +112,31 @@ window.pagepilotTaskPanel = host => {
     $('agent-tabs').append(b);
   }
   for (let n=0; n<=6; n++) $('agent-count').add(new Option(n?n+' 个':'关闭',n));
+  function fmtMs(ms){return !Number.isFinite(ms)||ms<=0?'':ms<1000?ms+'ms':(ms/1000).toFixed(1)+'s';}
   function list() {
     if ($('agent-page').hidden) return;
     const active = pagepilotAgent.active.get(session());
-    const {sources=[],cells=[],notes=[],log=[],actions=[],jobs=[],outputs=[]} = task || {};
+    const {sources=[],cells=[],notes=[],log=[],actions=[],jobs=[],outputs=[],trace=[]} = task || {};
     const papers=actions.filter(a=>a.status==='saved'&&a.file_id?.startsWith('results:'));
-    const counts = [sources.length,cells.length+papers.length,notes.length+jobs.length+outputs.length,log.length];
+    const processCount=trace.length||log.length;
+    const counts = [sources.length,cells.length+papers.length,notes.length+jobs.length+outputs.length,processCount];
     const query=$('pp-query').value.trim().toLowerCase(),issues=$('pp-issues').getAttribute('aria-pressed')==='true';
-    const filter=issues||query.length>0;
+    const filter=issues||query.length>0||(page==='过程'&&traceKind!=='all');
     let matches=0, rendered=0;
     [...$('agent-tabs').children].forEach((b,i) => {
       b.textContent = sections[i] + (counts[i] ? ' '+counts[i] : '');
       b.setAttribute('aria-pressed', String(page === sections[i]));
     });
+    traceChips.hidden=!(page==='过程'&&trace.length>0);
+    if(!traceChips.hidden){
+      const kinds=['all','error','write','subagent'];
+      [...traceChips.children].forEach((c,i)=>c.setAttribute('aria-pressed',String(traceKind===kinds[i])));
+    }
     const box = $('agent-list');
     const open = new Set([...box.querySelectorAll('details[open]')].map(d=>d.dataset.item));
     const focus = host.shadowRoot.activeElement?.closest('details')?.dataset.item;
     box.replaceChildren();
-    function row(id, title, subtitle, detail, tone='') {
+    function row(id, title, subtitle, detail, tone='', container=box, badges=[]) {
       if(issues&&tone!=='warn'||query&&![title,subtitle,detail].some(s=>String(s).toLowerCase().includes(query)))return;
       if(++matches>limit)return;
       rendered++;
@@ -118,14 +144,21 @@ window.pagepilotTaskPanel = host => {
       const name=document.createElement('span'), state=document.createElement('small'), body=document.createElement('div');
       d.dataset.item=id; d.open=open.has(id);
       name.title=name.textContent=title; state.textContent=subtitle; state.className=tone;
-      body.textContent=detail; head.append(name,state); d.append(head,body); box.append(d);
+      head.append(name);
+      for(const b of badges){
+        if(!b?.text)continue;
+        const pill=document.createElement('em');pill.className='pp-pill'+(b.cls?' '+b.cls:'');pill.textContent=b.text;
+        head.append(pill);
+      }
+      head.append(state);
+      body.textContent=detail; d.append(head,body); container.append(d);
       if (focus === id) head.focus({preventScroll:true});
     }
     const count=counts[sections.indexOf(page)];
     $('pp-filters').hidden=!filter&&count<6;
     if (!count) {
       const p=document.createElement('p');
-      p.textContent=({资料:'列出工作区文件后，可在这里逐份查看研读范围和出处。',底稿:'回读 Excel 后，这里将列出工作表、范围和结果。',成果:'这里显示子任务进度、生成文稿和草稿。',过程:'工具执行后，这里将显示最近 64 条记录。'})[page];box.append(p);
+      p.textContent=({资料:'列出工作区文件后，可在这里逐份查看研读范围和出处。',底稿:'回读 Excel 后，这里将列出工作表、范围和结果。',成果:'这里显示子任务进度、生成文稿和草稿。',过程:'工具执行后，这里将以执行树展示每步调用、耗时与引擎状态。'})[page];box.append(p);
     }
     if (page==='资料') {
       const priority = f => active?.reading?.has(f.ref) ? -1 : ({blocked:0,partial:1,read:2,sampled:2,unread:3})[f.status];
@@ -148,8 +181,8 @@ window.pagepilotTaskPanel = host => {
         if (f.next && ['partial','blocked'].includes(f.status)) details.push('续读位置 · 第 '+f.next.start+' 单元，偏移 '+f.next.offset);
         if (f.error) details.push(f.error);
         if(blocked)details.push(blocked.error);
-        row(f.ref, f.ref+'  '+f.name, busy?'研读中':blocked?'需处理':finished?'已处理':f.used&&f.status==='unread'?'子任务输入':status[f.status], details.join('\n\n')||'仅列出文件信息，未进行并行研读。',
-          blocked||f.status==='blocked'?'warn':busy||f.status==='read'||finished?'ok':'');
+        row(f.ref, f.ref+'  '+f.name, busy?'研读中':blocked?'需处理':finished?'已处理':f.fullText?'已读全文':f.used&&f.status==='unread'?'子任务输入':status[f.status], details.join('\n\n')||'仅列出文件信息，未进行并行研读。',
+          blocked||f.status==='blocked'?'warn':busy||f.status==='read'||f.fullText||finished?'ok':'');
       }
     } else if (page==='底稿') {
       for(const a of [...papers].reverse())row('paper:'+a.file_id,(a.paper_ref?a.paper_ref+'  ':'')+a.name,'AI 底稿','已保存到资料库的分析底稿文件夹。请核对下方回读的工作表和单元格。','ok');
@@ -166,6 +199,41 @@ window.pagepilotTaskPanel = host => {
       for(const j of ordered){
         const label=active?.reading?.has('job:'+j.key)?'处理中':({done:'已完成',queued:'等待中',partial:'待继续',blocked:'需处理'})[j.status];
         row('job:'+j.key,j.key,label,[j.goal,j.inputs.join(' · '),'已保存 '+j.count+' 段',j.location,j.preview,j.error].filter(Boolean).join('\n\n'),j.status==='blocked'?'warn':j.status==='done'?'ok':'');
+      }
+    } else if (trace.length) {
+      // DSH-style hierarchical Execution Trace Tree grouped by step (newest step first)
+      const byStep=new Map();
+      for(const ev of [...trace].reverse()){
+        if(traceKind==='error'&&ev.status!=='error')continue;
+        if(traceKind==='write'&&ev.kind!=='write')continue;
+        if(traceKind==='subagent'&&ev.kind!=='subagent')continue;
+        const stepNo=ev.step||1;
+        if(!byStep.has(stepNo))byStep.set(stepNo,[]);
+        byStep.get(stepNo).push(ev);
+      }
+      const engineBadge={rust:{text:'⚡ Rust',cls:'rust'},subagent:{text:'子任务',cls:'subagent'},excel:{text:'Excel',cls:''},word:{text:'Word',cls:'write'},vision:{text:'视觉',cls:''},cache:{text:'缓存',cls:''}};
+      for(const [stepNo,events] of byStep){
+        if(matches>=limit&&!query&&!issues){matches+=events.length;continue;}
+        const header=document.createElement('div');header.className='pp-trace-step';
+        header.textContent='第 '+stepNo+' 步 · '+events.length+' 次操作';
+        const branch=document.createElement('div');branch.className='pp-trace-group';
+        const before=rendered;
+        for(const ev of events){
+          const title=(labels[ev.tool]||ev.tool)+(ev.target?' · '+ev.target:'');
+          const badges=[];
+          if(ev.engine&&engineBadge[ev.engine])badges.push(engineBadge[ev.engine]);
+          else if(ev.kind==='write')badges.push({text:'写入',cls:'write'});
+          if(ev.durationMs)badges.push({text:fmtMs(ev.durationMs),cls:''});
+          const tone=ev.status==='error'?'warn':ev.status==='running'||ev.status==='done'?'ok':'';
+          const stateText=ev.status==='running'?'执行中…':ev.status==='error'?(ev.errorType||'异常'):'✓';
+          const body=[
+            '工具：'+ev.tool+(ev.durationMs?' · 耗时 '+fmtMs(ev.durationMs):''),
+            ev.resultPreview?'结果：'+ev.resultPreview:'',
+            ev.argsPreview?'参数：'+ev.argsPreview:''
+          ].filter(Boolean).join('\n');
+          row('trace:'+ev.id,title,stateText,body,tone,branch,badges);
+        }
+        if(rendered>before)box.append(header,branch);
       }
     } else {
       const groups=[];
@@ -201,8 +269,9 @@ window.pagepilotTaskPanel = host => {
     $('agent-usage').hidden=!last;
     if(!last)return;
     const count=meter.worker?.calls||0;
-    if(last===lastSample&&count===lastWorkerCount)return;
-    lastSample=last;lastWorkerCount=count;
+    const counts=[count,meter.dialogue?.calls,meter.sharedReads].join('/');
+    if(last===lastSample&&counts===lastWorkerCount)return;
+    lastSample=last;lastWorkerCount=counts;
     $('agent-usage-caption').textContent='窗口变化 · 峰值 '+fmt(meter.main.peakTotal);
     const trend=$('agent-trend'),body=$('agent-usage-body');
     trend.replaceChildren();
@@ -217,8 +286,12 @@ window.pagepilotTaskPanel = host => {
     const lines=['单位为 token。窗口为本轮规划上限，含预留输出 '+fmt(s.reserve)+'。浅色为估计，橙色表示发生压缩。'];
     lines.push('主模型 '+meter.main.calls+' 次 · 实测 '+(meter.main.reported||0)+' 次 · 压力预警 '+(meter.highWater||0)+' 次');
     if(count)lines.push('子任务 '+count+' 次 · 单次峰值 '+fmt(meter.worker.peakTotal)+' · 独立窗口');
+    if(meter.dialogue?.calls)lines.push('同模型追问 '+meter.dialogue.calls+' 次 · 独立窗口');
+    if(meter.sharedReads)lines.push('合并重复读取 '+meter.sharedReads+' 次');
     if(meter.summary?.calls)lines.push('摘要模型 '+meter.summary.calls+' 次 · 独立窗口');
-    for(const [label,m] of [['主模型',meter.main],['子任务',meter.worker],['摘要',meter.summary]]){
+    if(s.engines?.rust)lines.push('⚡ Rust 原生加速执行 '+s.engines.rust+' 次');
+    if(meter.breakdown)lines.push('构成分解 · 系统 '+fmt(meter.breakdown.system)+' · 工具 '+fmt(meter.breakdown.tools)+' · 历史 '+fmt(meter.breakdown.history));
+    for(const [label,m] of [['主模型',meter.main],['子任务',meter.worker],['摘要',meter.summary],['追问',meter.dialogue]]){
       if(!m?.cacheInputs)continue;
       lines.push(label+'缓存读取 '+fmt(m.cacheReads)+' / '+fmt(m.cacheInputs)+' · '+
         (100*m.cacheReads/m.cacheInputs).toFixed(1)+'%（'+m.cacheReports+' 次回报）');
@@ -255,22 +328,23 @@ window.pagepilotTaskPanel = host => {
     $('agent-stage').textContent=state;
     surface.render(s,run,state);
     $('agent-time').textContent=s?.updated?(s.short?'本次对话 · ':'本地记录 · ')+new Date(s.updated).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
-    const changes=s?.updates||[],latest=changes.at(-1);
-    $('agent-changes').hidden=!latest;
-    $('agent-changes').textContent=changes.map(u=>(u.delivered?'已交给模型':'等待接收')+' · '+u.text).join('\n');
-    if(live&&latest&&lastHint!==latest.time+':'+latest.delivered){
-      lastHint=latest.time+':'+latest.delivered;
-      const box=document.querySelector('[data-testid=message-input]')?.getBoundingClientRect();
-      hint.textContent=latest.delivered?'补充要求已交给模型':'已收到补充要求，等待当前步骤结束';
-      hint.style.left=Math.max(12,Math.min(box?.left||12,innerWidth-250))+'px';
-      hint.style.bottom=Math.max(14,innerHeight-(box?.top||innerHeight-90)+6)+'px';
-      hint.hidden=false;clearTimeout(hintTimer);hintTimer=setTimeout(()=>{hint.hidden=true;},3000);
+    const changes=s?.updates||[],messages=s?.dialogue||[],history=$('agent-changes');
+    const choice=s?.decision;
+    history.hidden=!messages.length&&!changes.length&&!choice;
+    if(!history.hidden){
+      history.querySelector('summary').textContent=messages.length||choice?'对话 · '+(messages.length+Number(!!choice)):'目标调整 · '+changes.length;
+      const body=history.querySelector('div');
+      const text=messages.length?messages.slice().reverse().map(m=>m.text+'\n'+(m.answer||(live?'正在回复…':'待继续'))).join('\n\n'):
+        changes.map(u=>(u.delivered?'已交给模型':'等待接收')+' · '+u.text).join('\n');
+      const choiceText=choice?choice.question+'\n'+(choice.answer||({waiting:'等待选择',timeout:'已超时，继续处理',skipped:'由模型判断',superseded:'已收到新的消息',interrupted:'已中断'})[choice.status]):'';
+      const historyText=[choiceText,text].filter(Boolean).join('\n\n');
+      if(body.textContent!==historyText)body.textContent=historyText;
     }
-    $('agent-goal').textContent=(s?.plan||s?.goal||(s?.short?'本次简短回答':'从对话输入框发送研究任务')).split('\n')[0];
+    $('agent-goal').textContent=((s?.planItems?.length?s.goal:s?.plan)||s?.goal||(s?.short?'本次简短回答':'从对话输入框发送研究任务')).split('\n')[0];
     $('agent-full').textContent=[s?.plan,s?.goal].filter(Boolean).join('\n\n')||(s?.short?'仅在当前窗口临时显示用量。简短问答不会覆盖已有长任务。':'例如，请分批研读工作区资料，用 Excel 底稿核验关键数字，并分章撰写带出处的报告。');
     const handoffs=(s?.handoffs?.steps||0)+(s?.handoffs?.readers||0);
     $('agent-detail').textContent=s?['已执行 '+s.steps+' 步',!s.jobs?.length&&s.segments?'研读 '+s.segments+' 段':'',
-      s.images?'视觉查看 '+s.images+' 次':'',s.peak?'并发峰值 '+s.peak:'',handoffs?'自动接续 '+handoffs+' 次':''].filter(Boolean).join('  ·  '):'模型可直接回答或分派子任务。执行中可在原输入框补充要求，Word 写入沿用原审批设置。';
+      s.images?'视觉查看 '+s.images+' 次':'',s.peak?'并发峰值 '+s.peak:'',handoffs?'自动接续 '+handoffs+' 次':''].filter(Boolean).join('  ·  '):'模型可直接回答或分派子任务。执行中可随时提问或调整目标，Word 写入沿用原审批设置。';
     usage(s,live);
     $('agent-compact').textContent='已压缩 '+(s?.compactions||0)+' 次'+(s?.pruned?' · 裁剪 '+s.pruned+' 组':'')+(s?.recoveries?' · 缩窗 '+s.recoveries+' 次':'')+(s?.rechecks?' · 复核重试 '+s.rechecks+' 次':'');
     const recovery=s?.recovery,event=recovery?.events?.at(-1);
@@ -343,6 +417,10 @@ window.pagepilotTaskPanel = host => {
       else void refresh();
     },65);
   };
-  return {refresh,files:surface.files,connect(){window.addEventListener('pagepilot:task',listener);refresh();},
-    disconnect(){++serial;surface.stop();clearTimeout(frame);frame=null;clearTimeout(hintTimer);window.removeEventListener('pagepilot:task',listener);}};
+  const openTrace=()=>{
+    page='过程';resetFilter();if(!panel.matches(':popover-open'))panel.showPopover();toggle(true);
+    requestAnimationFrame(()=>{if(!panel.hasAttribute('wide'))$('agent-tabs').scrollIntoView({block:'start'});});
+  };
+  return {refresh,files:surface.files,connect(){mountTools();window.addEventListener('pagepilot:task',listener);window.addEventListener('pagepilot:open-trace',openTrace);refresh();},
+    disconnect(){++serial;surface.stop();clearTimeout(frame);frame=null;window.removeEventListener('pagepilot:task',listener);window.removeEventListener('pagepilot:open-trace',openTrace);}};
 };

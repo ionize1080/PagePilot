@@ -254,6 +254,12 @@ def artifact(workspace_id, action, key=None, index=0, text=None, cursor=None, la
     if any(not v.get('revision') for v in references) or files.verify_task(workspace_id,references):
         raise ValueError('来源版本已变化或缺失，不能继续使用旧成果。')
     with closing(sqlite3.connect(path,timeout=10)) as db:
+        db.execute('PRAGMA busy_timeout=10000')
+        try:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA synchronous=FULL')
+        except sqlite3.Error:
+            pass
         if action in ('store_result', 'recall_result'):
             return observation(db, action, key, text, offset, limit)
         db.execute('CREATE TABLE IF NOT EXISTS outputs (job TEXT,n INTEGER,value TEXT,cursor TEXT,label TEXT,PRIMARY KEY(job,n))')

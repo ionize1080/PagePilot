@@ -17,6 +17,13 @@ async function sample(method,count){
   return Math.round(performance.now()-t);
 }
 (async()=>{
+  const pages=await Promise.all(Array.from({length:24},()=>store.worker('list',{workspace_id})));
+  assert(pages.every(x=>Array.isArray(x.entries)));
+  const first=store.directory;
+  const changed=await store.worker('list',{workspace_id:other});
+  assert(first.closed&&changed.entries.length===0);
+  await assert.rejects(store.directory.request(JSON.stringify({operation:'artifact',arguments:args(0)})),/只读/);
+  store.directory.close();
   const count=24;
   const cold=await sample('singleWorker',count),warm=await sample('worker',count);
   const prior=store.pipe;

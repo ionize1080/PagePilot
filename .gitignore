@@ -10,3 +10,4 @@ node_modules/
 *.user
 data/
 *.log
+native/pagepilot-core/target/

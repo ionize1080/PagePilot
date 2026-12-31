@@ -1,0 +1,90 @@
+"""Offline verification of both release archives, runtime ledger and renderer patch chain."""
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = Path(sys.argv[1]).resolve()
+VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.0'
+prefix = f'PagePilot-{VERSION}'
+tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode('utf-8').split('\0'))
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def ledger(raw):
+    pairs = [x.split('  ', 1) for x in raw.decode('utf-8-sig').splitlines()]
+    values = {k: v for v, k in pairs}
+    assert len(pairs) == len(values)
+    return values
+
+
+def files(archive):
+    names = archive.namelist()
+    assert len({x.casefold() for x in names}) == len(names)
+    for name in names:
+        parts = PurePosixPath(name).parts
+        assert parts[0] == 'PagePilot' and '..' not in parts and '\\' not in name and ':' not in name
+        assert not set(parts) & {'.git', '.temp', '__pycache__', 'Chatbox-1.20.3', '.tasks', 'Workspaces'}
+        assert not name.endswith(('.log', '.pyc')) and '.env' not in parts, name
+        yield name[len("PagePilot/"):]
+
+
+sums = ledger((OUT / (prefix + '-SHA256SUMS.txt')).read_bytes())
+assert set(sums) == {prefix + '-portable-win-x64.zip', prefix + '-source.zip'}
+for filename, expected in sums.items():
+    with (OUT / filename).open('rb') as f:
+        assert hashlib.file_digest(f, 'sha256').hexdigest() == expected
+    print('PASS SHA256', filename, expected)
+
+with zipfile.ZipFile(OUT / (prefix + '-source.zip')) as z:
+    sources = set(files(z))
+    upstream = 'upstream-source/chatbox-v1.20.3.tar.gz'
+    assert upstream in sources and 'harness/agent-decisions.js' in sources
+    assert 'tests/question-frequency.cjs' in sources and 'native/pagepilot-core/Cargo.lock' in sources
+    for path in sources:
+        data = z.read('PagePilot/' + path)
+        if path == upstream:
+            assert len(data) > 1000000
+            continue
+        assert path in tracked, path
+        assert (ROOT / path).read_bytes() == data, path
+    print('PASS source whitelist and byte comparison', len(sources))
+
+with zipfile.ZipFile(OUT / (prefix + '-portable-win-x64.zip')) as z:
+    runtime = set(files(z))
+    read = lambda path: z.read('PagePilot/' + path)
+    manifest = ledger(read('manifest.sha256'))
+    assert 'native/pagepilot-core.exe' in manifest and 'PagePilot.dll' in manifest
+    assert len(manifest) > 1000
+    assert set(manifest) <= runtime
+    for path in runtime:
+        data = read(path)
+        if path in manifest:
+            assert digest(data) == manifest[path], path
+        elif path != 'manifest.sha256':
+            assert path in tracked and (ROOT / path).read_bytes() == data, path
+        if path.startswith(('bridge/', 'vendor/')):
+            assert (ROOT / path).read_bytes() == data, path
+    chain = {}
+    changes = json.loads(read('Chatbox/provenance.json'))['changes']
+    for change in changes:
+        name = change['file']
+        if name in chain:
+            assert change['beforeSha256'] == chain[name], name
+        chain[name] = change['afterSha256']
+    for name, sha in chain.items():
+        data = read('Chatbox/native/' + name)
+        assert digest(data) == sha and b'desktopQA' not in data and b'fixture-not-a-key' not in data
+        if name.startswith('dist/renderer/') and name.endswith('.js'):
+            subprocess.run(['node', '--input-type=module', '--check'], input=data, check=True)
+    renderer = read('Chatbox/native/dist/renderer/js/index.TlLbGKvw.js')
+    for module in [*ROOT.glob('harness/agent-*.js'), *ROOT.glob('chatbox/agent-*.js')]:
+        assert module.read_bytes() in renderer, module.name
+    assert b'agent_ask' in renderer
+    print('PASS runtime files', len(runtime), 'manifest', len(manifest), 'verified patches', len(changes))

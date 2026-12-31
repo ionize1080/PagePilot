@@ -27,10 +27,10 @@ const session='paging',seed=store.add(session,[folder]),workspace=seed.workspace
 const api={workers:async()=>0,context:async()=>({workspace_id:workspace}),checkpoint:(...a)=>store.checkpoint(...a),
   verifyTask:async()=>store.worker('verify_task',{workspace_id:workspace,sources:store.task(session).sources.map(v=>({id:v.id,label:v.name,revision:v.revision}))})};
 const z=new Proxy({},{get:()=>()=>z});
-const ctx=vm.createContext({window:{pagepilotFiles:api,pagepilot:{context:async()=>null},dispatchEvent(){}},z$P:z,
+const ctx=vm.createContext({AbortController,window:{pagepilotFiles:api,pagepilot:{context:async()=>null},dispatchEvent(){}},z$P:z,
   crypto,CustomEvent,TextEncoder,setTimeout,clearTimeout,pagepilotContexts:new Map(),pagepilotReadOnly:new Set(),
   estimateTokens:s=>Math.ceil(s.length/2.5),asSchema:()=>({jsonSchema:{type:'object'}})});
-vm.runInContext(['context','recovery','steering','research','jobs','tools','harness'].map(f=>fs.readFileSync(path.join(root,'chatbox','agent-'+f+'.js'),'utf8')).join('\n')+
+vm.runInContext(require('../chatbox/agent-source.cjs').bundle()+
   '\nglobalThis.agent=pagepilotAgent',ctx);
 const name='mcp__pagepilot_workspace__workspace_list';
 const tools={[name]:{description:'Visit a page',execute:async({cursor})=>{

@@ -6,10 +6,10 @@ let saved, stale=[], activeDocument=doc, saves=0;
 const api={ workers:async()=>3, context:async()=>({workspace_id:workspace}), task:async()=>structuredClone(saved),
   verifyTask:async()=>stale, checkpoint:async(s,w,v)=>{assert.equal(s,session);assert.equal(w,workspace);saved=structuredClone(v);saves++;} };
 const z=new Proxy({},{get:()=>()=>z});
-const ctx=vm.createContext({setTimeout,clearTimeout,window:{pagepilotFiles:api,pagepilot:{context:async()=>activeDocument},dispatchEvent:()=>{}},
+const ctx=vm.createContext({AbortController,setTimeout,clearTimeout,window:{pagepilotFiles:api,pagepilot:{context:async()=>activeDocument},dispatchEvent:()=>{}},
   pagepilotContexts:new Map(),pagepilotReadOnly:new Set(['pagepilot_context','pagepilot_objects']),crypto,CustomEvent,TextEncoder,estimateTokens:s=>Math.ceil(s.length/2.4),asSchema:()=>({jsonSchema:{type:'object'}}),
   z$P:z, getProviderModelContextWindowSync:()=>8192});
-const modules=['context','recovery','session','steering','research','jobs','tools','harness'].map(n=>fs.readFileSync(path.join(__dirname,'../chatbox/agent-'+n+'.js'),'utf8')).join('\n');
+const modules=require('../chatbox/agent-source.cjs').bundle();
 vm.runInContext(modules+'\nglobalThis.lib={agent:pagepilotAgent,context:pagepilotContextBudget,research:pagepilotResearch,tools:pagepilotAgentTools,recovery:pagepilotRecovery};',ctx);
 const {agent,context,research}=ctx.lib;
 const text=(role,text)=>({role,content:[{type:'text',text}]});
@@ -376,6 +376,10 @@ async function steering(){
   win.pagepilotWorkspaceSession=()=>session;
   const key=ws+'workspace_excel_edit';
   const m=model(async function*(input,o){
+    if(o.pagepilotDialogue){
+      yield {type:'text-delta',text:JSON.stringify({intent:'change'})};
+      yield {type:'finish',finishReason:'stop'};return;
+    }
     const run=agent.active.get(session);
     if(++calls===1){
       assert.equal(win.pagepilotFollowup('wrong',false),true);
@@ -464,6 +468,10 @@ async function prefixCache(){
   live.providerOptions={recipe:{reasoningEffort:'high',mode:'unchanged'}};
   const m=model(async function*(input,o){
     const run=agent.active.get(session),b=run.budget;
+    if(o.pagepilotDialogue){
+      yield {type:'text-delta',text:JSON.stringify({intent:'change'})};
+      yield {type:'finish',finishReason:'stop'};return;
+    }
     if(o.pagepilotSummary){
       attempts++;
       assert.deepEqual(o.providerOptions,live.providerOptions);

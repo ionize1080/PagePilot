@@ -34,7 +34,7 @@ const pagepilotResearch = (() => {
       }
       if(origin)item.origin=origin;
       if (item.revision !== e.revision)
-        Object.assign(item, { name: e.name, revision: e.revision, used: false, status: 'unread', next: { start: 1, offset: 0 }, evidence: [], sampled:undefined, archivePage:undefined, error: '' });
+        Object.assign(item, { name: e.name, revision: e.revision, used: false, status: 'unread', next: { start: 1, offset: 0 }, evidence: [], sampled:undefined, textNext:undefined, fullText:false, archivePage:undefined, error: '' });
       return { ref: item.ref, file_id:item.ref, archive_name:e.archive_name, name: e.name, kind: e.kind, size: e.size, status: item.status,
         ...(e.generated?{generated:true}:{}),
         ...(e.archive?{archive:true,hint:'workspace_list directory_id='+item.ref}:{}) };

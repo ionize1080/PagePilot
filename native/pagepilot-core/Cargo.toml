@@ -1,0 +1,13 @@
+[package]
+name = "pagepilot-core"
+version = "0.6.0"
+edition = "2021"
+description = "High-performance zero-dependency native accelerator for PagePilot workspace scanning, code/text reading, search, grep, and symbol outlining."
+license = "GPL-3.0-only"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

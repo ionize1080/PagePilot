@@ -13,6 +13,8 @@ const start = source.indexOf('async({constructedMessage:');
 const end = source.indexOf(',[a,x,w.knowledgeBase,A,o,p,_])', start);
 assert(start >= 0 && end > start, 'Pinned Chatbox new-chat submit handler exists');
 const handler = source.slice(start, end);
+const renderer = fs.readFileSync(path.join(root,'dist/Chatbox/native/dist/renderer/js/index.TlLbGKvw.js'),'utf8');
+const adopt=renderer.match(/^window\.pagepilotAdoptWorkspace=.*$/m)[0];
 let sequence = 0;
 async function submit(workspace) {
   const sessionId = 'created-' + ++sequence, events = [];
@@ -35,7 +37,9 @@ async function submit(workspace) {
       events.push('submitted');
     },
   };
-  await vm.runInNewContext('(' + handler + ')', scope)({ constructedMessage: message });
+  vm.createContext(scope);
+  vm.runInContext(require('../chatbox/agent-source.cjs').bundle(['recovery','session'])+'\n'+adopt,scope);
+  await vm.runInContext('(' + handler + ')', scope)({ constructedMessage: message });
   assert.deepEqual(events, ['bound', 'navigated', 'submitted']);
   return sessionId;
 }

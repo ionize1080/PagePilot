@@ -7,12 +7,12 @@ import zipfile
 parser=argparse.ArgumentParser()
 parser.add_argument('--output',required=True)
 parser.add_argument('--chatbox-source',required=True)
-parser.add_argument('--version',default='0.5.5')
+parser.add_argument('--version',default='0.6.0')
 args=parser.parse_args()
 repo=Path(__file__).resolve().parents[1]
 out=Path(args.output).resolve()
 out.mkdir(parents=True,exist_ok=True)
-skip={'__pycache__','.git','node_modules','.pytest_cache','bin','obj','data'}
+skip={'__pycache__','.git','node_modules','.pytest_cache','bin','obj','data','target'}
 def put_tree(z,folder,prefix):
     for p in sorted(folder.rglob('*')):
         if p.is_file() and not any(x in skip for x in p.relative_to(folder).parts):
@@ -30,14 +30,21 @@ with zipfile.ZipFile(portable,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
                 if f.is_file() and f.name.lower()!='debug.log' and not {'__pycache__','.git','.pytest_cache'}&set(f.relative_to(p).parts):
                     z.write(f,str(Path('PagePilot')/name/f.relative_to(p)))
         else:z.write(p,'PagePilot/'+name)
+    core=repo/'dist/native/pagepilot-core.exe'
+    if core.is_file():
+        entry=hashlib.sha256(core.read_bytes()).hexdigest()+'  native/pagepilot-core.exe'
+        if entry not in (repo/'dist/manifest.sha256').read_text('utf-8').splitlines():
+            raise ValueError('Native accelerator missing from integrity manifest or changed')
+        z.write(core,'PagePilot/native/pagepilot-core.exe')
     for name in ['scripts','docs']:
         put_tree(z,repo/name,'PagePilot/'+name)
     for name in ['README.md','LICENSE','THIRD-PARTY-NOTICES.md','Enable.cmd','Disable.cmd','Enable-Machine.cmd','Disable-Machine.cmd','Rollback-Machine.cmd','Manager-Machine.cmd','Replace-Machine.cmd','requirements-lock.txt','runtime.example.json']:
         z.write(repo/name,'PagePilot/'+name)
 source=out/f'PagePilot-{version}-source.zip'
 with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
-    for name in ['manager','src','shared','bridge','chatbox','vendor','scripts','tests','docs']:
-        put_tree(z,repo/name,'PagePilot/'+name)
+    for name in ['manager','src','shared','bridge','chatbox','harness','native','vendor','scripts','tests','docs']:
+        if (repo/name).exists():
+            put_tree(z,repo/name,'PagePilot/'+name)
     for name in ['build.ps1','global.json','README.md','LICENSE','THIRD-PARTY-NOTICES.md','Enable.cmd','Disable.cmd','Enable-Machine.cmd','Disable-Machine.cmd','Rollback-Machine.cmd','Manager-Machine.cmd','Replace-Machine.cmd','requirements-lock.txt','runtime.example.json']:
         z.write(repo/name,'PagePilot/'+name)
     z.write(args.chatbox_source,'PagePilot/upstream-source/chatbox-v1.20.3.tar.gz')
