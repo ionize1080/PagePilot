@@ -16,6 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from event_log import event
 import docx_literals
+import docx_merge
 from datetime import datetime, timezone
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -384,6 +385,8 @@ async def pagepilot_capabilities() -> dict:
             guidance="Resolve a thread at its top-level comment. Modern Word may not display a single reply's Done flag."
         elif name in ("pagepilot_replace_batch", "pagepilot_remove_header_lines") and environment.get("tracking"):
             status="conditional";guidance="Tracking is enabled. Preserve it and use a compatible tracked edit only if requested."
+        elif name == "merge_documents":
+            status="conditional";guidance="Merge 2–500 closed .docx files in source_filenames order into a NEW target_filename. Section breaks preserve headers and layout. First document sets the theme. Never overwrite an existing target or repeat a successful merge."
         elif name in ("add_digital_signature",):
             status="limited";guidance="Visible signature metadata only, NOT a cryptographic certificate signature."
         elif not name.startswith(("word_live_","pagepilot_")) and name!="word_screen_capture":
@@ -596,11 +599,22 @@ class Approval(Middleware):
                 if name in _FILE_EDITS:
                     plan = await asyncio.to_thread(plan_file_edit, name, args, doc)
                     context.message.arguments = args
+                if name == "merge_documents":
+                    try:
+                        plan = await asyncio.to_thread(docx_merge.prepare, args, doc)
+                    except docx_literals.Rejected as exc:
+                        raise ToolError("[PP_NO_COMMIT] WORD_" + str(exc)) from exc
                 approved = review(name, args, doc)
-                if name in _COMPOSE:
+                if name in _COMPOSE or name == "merge_documents":
                     from fastmcp.tools.base import ToolResult
                     from mcp.types import TextContent
-                    receipt = compose(name, args, doc, approved)
+                    if name == "merge_documents":
+                        try:
+                            receipt = await asyncio.to_thread(plan.commit)
+                        except docx_literals.Rejected as exc:
+                            raise ToolError("[PP_NO_COMMIT] WORD_" + str(exc)) from exc
+                    else:
+                        receipt = compose(name, args, doc, approved)
                     return ToolResult(content=[TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))],
                                       structured_content=receipt)
                 if live and doc:

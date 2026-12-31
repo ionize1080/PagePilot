@@ -33,6 +33,10 @@ const pagepilotRecovery=(()=>{
       const find=/^\[PP_NO_COMMIT\] WORD_(FIND_INPUT|TRACKING)$/.exec(frame);
       if(find)return find[1];
     }
+    if(name==='merge_documents'){
+      const file=/^\[PP_NO_COMMIT\] WORD_(FILE_(?:INVALID|CHANGED|BUSY|TRACKED|EXISTS|COMPLEX|LIMIT))$/.exec(frame);
+      if(file)return file[1];
+    }
     if(name==='track_replace'||name==='search_and_replace'){
       const file=/^\[PP_NO_COMMIT\] WORD_(FILE_(?:INVALID|CHANGED|BUSY|TRACKED|MISS|COMPLEX|LIMIT))$/.exec(frame);
       if(file)return file[1];
@@ -164,6 +168,13 @@ const pagepilotRecovery=(()=>{
     const message=clean(error),name=tool.split('__').at(-1);
     const code=!pending&&wordRejection(error,name);
     if(code){
+      if(name==='merge_documents'){
+        const detail={FILE_BUSY:'原文件被占用或目标不可写',FILE_CHANGED:'审批后来源已改变',
+          FILE_COMPLEX:'节设置、外链或文档结构无法无损合并',FILE_TRACKED:'文件受保护',
+          FILE_LIMIT:'合并超出文件或大小限制',FILE_INVALID:'需要有效且不重复的 DOCX 源文件和目标目录',
+          FILE_EXISTS:'目标文件已存在，已保留原件',ARGUMENTS:'请检查来源列表和输出路径'};
+        if(detail[code])return {type:'input',message:detail[code]+'，本次未写入。',next:'先核对已有结果，禁止覆盖或重复合并。只合并已关闭的 DOCX 文件。'};
+      }
       if(name==='track_replace'||name==='search_and_replace'){
         const detail={FILE_CHANGED:'审批期间原件改变',FILE_INVALID:'原件、路径或格式不支持',
           FILE_BUSY:'文件被占用或不可写',FILE_TRACKED:'文档已启用修订，需要保留修订',

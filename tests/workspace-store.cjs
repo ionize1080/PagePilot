@@ -38,6 +38,21 @@ store.collection('new','create',{name:'New draft'});const draft=store.get('new')
 assert.equal(preferences(home).maxFileMB,100);savePreferences(home,{maxFileMB:120,searchDepth:5});assert.deepEqual(preferences(home),{maxFileMB:120,searchDepth:5});
 assert.throws(()=>savePreferences(home,{searchDepth:13}));assert.throws(()=>store.collection(session,'invalid',{id:b}));
 assert.equal(store.workers(),3); assert.equal(store.workers(5),5); assert.throws(()=>store.workers(9));
+const bulkFiles=Array.from({length:130},(_,i)=>{
+  const name=path.join(home,'item-'+(130-i)+'.txt');
+  fs.writeFileSync(name,String(i));return name;
+});
+const bulk=store.add('bulk',bulkFiles);
+assert.deepEqual(bulk.errors,[]);assert.equal(bulk.added.length,130);
+assert.deepEqual(store.add('bulk',bulkFiles).added,bulk.added);
+const ordered=store.get('bulk').sources.sort((a,b)=>a.order-b.order);
+assert.deepEqual(ordered.map(e=>path.basename(e.path)),bulkFiles.map(p=>path.basename(p)));
+assert(ordered.every((e,i)=>!i||e.order>ordered[i-1].order));
+store.collection('bulk','create',{name:'Archive'});
+const archive='virtual:'+store.get('bulk').collections[0].id;
+assert.equal(store.move('bulk',bulk.added.map(e=>e.id),archive).moved,130);
+assert.throws(()=>store.add('bulk',Array(501).fill(original)),/500/);
+assert.equal(store.get('bulk').sources.length,130);
 const checkpoint={version:1,session,workspace:store.get(session).id,steps:83};
 store.task(session,checkpoint.workspace,checkpoint);
 const reopened=new WorkspaceStore(home,path.join(root,'dist'));

@@ -120,6 +120,9 @@ const pagepilotJobs = (() => {
           }
         }
         j.sources=[...refs.values()];
+        if(j.mode==='verbatim'&&(j.join||j.check||j.inputs.length!==1||j.sources.length!==1||
+            j.inputs[0]!==j.sources[0].ref||!/\.pdf$/i.test(j.sources[0].name)))
+          throw Error('verbatim 仅用于逐份直取 PDF 文字层，不适用扫描页、翻译、改写或格式校验。');
         visiting.delete(j);checked.add(j);
       }
       added.forEach(visit);
@@ -147,7 +150,39 @@ const pagepilotJobs = (() => {
         if(offset+value.length<text.length)next={at,offset:offset+value.length};
       }else{
         const f=j.sources.find(f=>f.ref===k);
-        const r=await readSlice({source:f,state:s,signal,invoke,hasVision,maxChars,start,offset,mode:j.mode,prefetched});
+        const pdf=/\.pdf$/i.test(f.name);
+        const literal=j.mode==='verbatim';
+        const size=literal?16000:Math.min(maxChars,j.chunkChars||
+          (pdf&&!j.check&&!j.join?Math.max(768,Math.floor(run.budget.output*.72)):maxChars));
+        const r=await readSlice({source:f,state:s,signal,invoke,hasVision,maxChars:size,start,offset,
+          mode:literal?'text':j.mode,prefetched});
+        if(!literal&&!j.join&&!j.check&&!r.image&&r.next?.offset>0&&(pdf||j.chunkChars)){
+          // Split at a line boundary whenever possible. Offsets in the
+          // workspace protocol count Unicode code points, not JS code units.
+          const end=r.units.at(-1);
+          if(end?.complete===false&&r.next.start===end.unit&&Number.isInteger(end.offset)){
+            const cut=end.text.lastIndexOf('\n')+1;
+            if(cut>0&&cut<end.text.length&&cut>=end.text.length*.5){
+              const text=end.text.slice(0,cut);
+              r.units=[...r.units.slice(0,-1),{...end,text}];
+              r.next={start:end.unit,offset:end.offset+Array.from(text).length};
+            }else if(!cut&&r.units.length>1){
+              r.units=r.units.slice(0,-1);
+              r.next={start:end.unit,offset:end.offset};
+            }
+          }
+        }
+        if(literal){
+          let unit=start;
+          for(const item of r.units){
+            if(item.unit!==unit++||typeof item.text!=='string'||item.visual||item.offset!==(item.unit===start?offset:0))
+              throw Error('PDF 文字层缺失或页码不连续，请核对本页。');
+          }
+          const last=r.units.at(-1),expected=last.complete?{start:last.unit+1,offset:0}:
+            {start:last.unit,offset:last.offset+Array.from(last.text).length};
+          if(r.next?(r.next.start!==expected.start||r.next.offset!==expected.offset||r.next.start===start&&r.next.offset<=offset):!last.complete)
+            throw Error('PDF 文字层的接续位置不完整，未提交本段。');
+        }
         label=f.name+' · '+r.units[0].location+(r.units.length>1?' – '+r.units.at(-1).location:'');
         value=r.units;image=r.image;
         if(r.next)next={at,...r.next};
@@ -217,7 +252,7 @@ const pagepilotJobs = (() => {
         do {
           signal.throwIfAborted();
           const v=await input(j,cursor);
-          cost+=run.budget.cost({content:v.content});
+          if(j.mode!=='verbatim')cost+=run.budget.cost({content:v.content});
           if(cost>run.budget.window*.62)throw Error('合计输入超过单个子任务窗口。请按片段处理，再分层合并。');
           blocks.push(...v.content);locations.push(v.label);original.push(v.sourceText);cursor=v.next;
         }while(j.join&&cursor);
@@ -227,9 +262,29 @@ const pagepilotJobs = (() => {
           (batch?.repair?'\nCoordinator clarification for unverified items: '+batch.repair:'')+
           (retry?'\nThe previous answer was incomplete or failed validation. Recheck the original carefully. Return only the requested output without commentary. Preserve all requested details.':'')+
           (retry===2&&j.check==='source_token'?'\nVerify your answer is ONE exact token in the input. A partial token, invented string, adjacent label, whitespace or punctuation outside that token will fail validation.':'');
-        const raw=await generate(prompt,blocks,Math.min(6500,run.budget.output),'worker',undefined,!j.check);
+        let text;
+        if(j.mode==='verbatim'){
+          text=original[0];
+          if(!text.trim())throw Error('PDF 本页没有可提取的文字，请单独检查图像。');
+        }else{
+          const raw=original.join('\n');
+          const splittable=!j.join&&!j.check&&j.mode!=='vision'&&blocks.length===1&&
+            j.sources.some(f=>f.ref===j.inputs[j.cursor.at])&&raw.length>768;
+          try{
+            const value=await generate(prompt,blocks,Math.min(6500,run.budget.output),'worker',undefined,
+              !j.check&&!(splittable&&raw.length>3200&&/\.pdf$/i.test(j.sources[0]?.name)));
+            text=verified(j,value,raw);
+          }catch(error){
+            if(splittable&&error.invalidOutput&&error.outputFailure&&retry<2){
+              // Only re-read the same uncommitted cursor. The backend decides
+              // the next exact unit/offset after the smaller request succeeds.
+              j.chunkChars=Math.max(384,Math.floor(Math.min(j.chunkChars||maxChars,raw.length)/2));
+              run.recovery?.note('worker',error.outputFailure,'split');
+            }
+            throw error;
+          }
+        }
         signal.throwIfAborted();
-        const text=verified(j,raw,original.join('\n'));
         if(text===null)
           throw Object.assign(Error('结果未通过 '+j.check+' 校验，未保存。请核查原文和任务要求。'),{invalidOutput:true});
         const label=locations.join(' / ').slice(0,300);
@@ -524,7 +579,7 @@ const pagepilotJobs = (() => {
             const j=find(key.slice(4));
             if(j?.status!=='done')throw Error('任务未完成，不可遗漏或跳过片段 '+key);
             for(const f of sources(j))grants.set(f.id,f);
-            return {kind:'job',id:j.id,count:j.count};
+            return {kind:'job',id:j.id,count:j.count,...(j.mode==='verbatim'?{verbatim:true}:{})};
           }
           if(key.startsWith('note:')){
             const n=s.notes.find(n=>n.key===key.slice(5));

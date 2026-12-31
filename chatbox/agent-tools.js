@@ -88,16 +88,20 @@ const pagepilotAgentTools = (() => {
       state.meter.sharedReads=(state.meter.sharedReads||0)+1;
     }});
     const {serial}=scheduler;
+    run.boundWord=async()=>{
+      const doc=await run.identity();
+      if(!doc||doc.id!==run.doc?.id||doc.path!==run.doc?.path){
+        run.emptyRanges.clear();run.inspected=false;run.wordAway=true;
+        throw Error('当前 Word 文档已切换。可继续处理资料，切回原文档并重新读取正文后再编辑。');
+      }
+      return doc;
+    };
     // Shared by direct calls and isolated workers. Only replay reads from
     // our own inventory. Preserve the binding and check it before each try.
     function readOnly(name, work) {
       if(!reads.has(name))return work();
       return run.recovery.safe(name,async()=>{
-        if(!name.startsWith('workspace_')&&run.doc){
-          const doc=await run.identity();
-          if(!doc||doc.id!==run.doc.id||doc.path!==run.doc.path)
-            throw Error('当前 Word 文档已切换，请在目标文档重新发送。');
-        }
+        if(!name.startsWith('workspace_'))await run.boundWord();
         const value=await work();
         if(value?.isError)payload(value);
         return value;
@@ -137,7 +141,7 @@ const pagepilotAgentTools = (() => {
     run.verifyWord=async()=>{
       const rev=state.wordCursor?.revision;
       if(!rev)return;
-      const current=await run.identity();
+      const current=await run.boundWord();
       if(!current || current.id!==state.documentId || current.path!==state.document)
         throw Error('Word 文档已切换或重新打开，旧快照已失效。请重新读取正文后开始新任务。');
       const check=payload(await invoke('pagepilot_context',{start:1,count:1,max_chars:128,expected_revision:rev}));
@@ -240,14 +244,19 @@ const pagepilotAgentTools = (() => {
         state.cells = state.cells.slice(-32);
       }
       if (name === 'pagepilot_context'&&value?.document) {
-        run.inspected = true;
         const d=value.document;
+        if(d.path&&d.path!==run.doc?.path)throw Error('返回的 Word 文档和绑定不一致。');
+        if(d.revision&&d.path===run.doc?.path&&d.paragraphs?.length){
+          if(run.wordAway){run.wordAway=false;run.wordReadAt=state.steps;}
+          run.wordCheckDue=false;
+        }
         if(state.wordReview&&state.steps>state.wordReview.at&&d.path===run.doc?.path&&d.revision&&d.paragraphs?.length){
           delete state.wordReview;
           // Calls already queued alongside a model-requested read cannot
           // have seen that read. Automatic refresh is between SDK steps.
           run.wordReadAt=state.steps;
         }
+        run.inspected=true;
         state.wordCursor={revision:d.revision,total:d.totalParagraphs,first:d.paragraphs?.[0]?.index,
           last:d.paragraphs?.at(-1)?.index,more:d.truncated,nextStart:d.nextStart,nextOffset:d.nextOffset||0};
       }
@@ -299,6 +308,11 @@ const pagepilotAgentTools = (() => {
           throw Error('工作区不匹配。省略 workspace_id，工具将使用当前对话已绑定的资料库。');
         args={...args,workspace_id:state.workspace};
         refuseMissing(args);
+        if((name==='workspace_find'||name==='workspace_grep')&&typeof args.extensions==='string'){
+          let list;
+          try{list=JSON.parse(args.extensions);}catch{}
+          if(Array.isArray(list)&&list.every(v=>typeof v==='string'))args.extensions=list;
+        }
         if((name==='workspace_list'||name==='workspace_grep') && args.directory_id)
           args={...args,directory_id:pagepilotResearch.directory(state,args.directory_id)};
         args = resolveSource(args);
@@ -313,9 +327,11 @@ const pagepilotAgentTools = (() => {
         }
       }
       if (key.startsWith(word)) {
-        const doc = await run.identity();
-        if (!doc || doc.id !== run.doc?.id || doc.path !== run.doc?.path)
-          throw Error('当前 Word 文档已切换，请在目标文档重新发送。');
+        const doc = await run.boundWord();
+        if(run.wordCheckDue&&name!=='pagepilot_context'){
+          await run.verifyWord();
+          run.wordCheckDue=false;
+        }
         // Some OpenAI-compatible streams encode the no-argument call as
         // an empty string which the pinned SDK parses as {raw:""}.
         if (name === 'pagepilot_capabilities') args = {};
@@ -381,7 +397,7 @@ const pagepilotAgentTools = (() => {
       if (state.pending) throw Error('上一次写入结果不明。先检查目标文件，再明确开始新任务，不能自动重放。');
       if(key.startsWith(word)){
         if(run.deniedWord)throw Error('用户未批准本轮 Word 写入，不能换工具重复请求。');
-        if(state.wordReview||run.wordReadAt===state.steps)
+        if(run.wordAway||state.wordReview||run.wordReadAt===state.steps)
           throw Error('文档版本已变化，本次未写入。先用 pagepilot_context 重新读取，再核对目标。');
       }
       if (run.resumed && key.startsWith(word) && !run.inspected)
@@ -398,6 +414,8 @@ const pagepilotAgentTools = (() => {
         signal.throwIfAborted();
         if(run.responding())await run.settleInbox();
         if(run.fatal)throw run.fatal;
+        if(key.startsWith(word))await run.boundWord();
+        signal.throwIfAborted();
         if(run.decisionBarrier?.()||run.waiting()||run.responding())throw Error('目标有变化。修改尚未提交，请重新核对。');
       } catch(error) {
         // Still before dispatch. There is no ambiguous remote write here.
@@ -424,6 +442,8 @@ const pagepilotAgentTools = (() => {
             throw Error('[PP_UNCONFIRMED] Word 未返回完整的批量修改回执。');
         }
         record.status = value?.status || (value?.saved === true ? 'saved' : 'returned; verify result');
+        if(name==='merge_documents'&&value?.operation===name&&value?.verified===true&&value?.saved===true)
+          Object.assign(record,{name,filename:value.filename,count:value.count,verified:true});
         if (value?.file_id) Object.assign(record, { file_id: value.file_id, name: value.name || name, revision: value.revision });
         if(record.status==='saved'&&record.file_id?.startsWith('results:')){
           state.lastPaper=(state.lastPaper||0)+1;
@@ -461,7 +481,7 @@ const pagepilotAgentTools = (() => {
           if(rejection==='DENIED')run.deniedWord=true;
           // Invalid composition arguments fail at validation, before any
           // mutation. Preserve genuine revision barriers and rollback checks.
-          else if(!['track_replace','search_and_replace'].includes(name)&&
+          else if(!['track_replace','search_and_replace','merge_documents'].includes(name)&&
                   !(composition.has(name)&&['INVALID','ARGUMENTS','UNSUPPORTED'].includes(rejection))){
             const failed=name==='pagepilot_replace_batch'&&Number(message.match(/@(\d+)$/)?.[1]);
             if(failed)record.item=failed;
@@ -674,11 +694,11 @@ const pagepilotAgentTools = (() => {
         await save();
         return { saved: key, length: key === 'plan' ? state.plan.length : text.length };
       });
-    if(count)add('agent_tasks','Define and run arbitrary isolated subtasks. Each item has unique key, goal, inputs (F1, F2-F5, D1 published document, note:key, job:key for earlier job or dependency). Include inputs explicitly; workers have no tools or history. mode auto/text/vision. Default transforms each input segment separately. join=true combines small inputs. Resume partial jobs via keys. steps=segments per job per call.',
-      {items:z.array(z.object({key:z.string().min(1).max(60),goal:z.string().min(1).max(1800),inputs:z.array(z.string()).max(64).optional(),mode:z.enum(['auto','text','vision']).optional(),join:z.boolean().optional()})).max(16).optional(),
+    if(count)add('agent_tasks','Define and run arbitrary isolated subtasks. Each item has unique key, goal, inputs (F1, F2-F5, D1 published document, note:key, job:key for earlier job or dependency). Include inputs explicitly; workers have no tools or history. mode auto/text/vision, or verbatim to copy ONE PDF text layer exactly without a model (no images or layout). Default transforms each input segment separately. join=true combines small inputs. Resume partial jobs via keys. steps=segments per job per call.',
+      {items:z.array(z.object({key:z.string().min(1).max(60),goal:z.string().min(1).max(1800),inputs:z.array(z.string()).max(64).optional(),mode:z.enum(['auto','text','vision','verbatim']).optional(),join:z.boolean().optional()})).max(16).optional(),
         keys:z.array(z.string()).max(16).optional(),steps:z.number().int().min(1).max(12).optional()},jobs.dispatch);
-    if(count)add('agent_batch','Optional large fan-out. New batch requires key and goal. For an entire folder use directory_id="G1" and OMIT refs. All immediate supported non-archive files, auto-paginated, filename order. Only for a subset, instead give refs=["F1-F300"]. Up to 500. For exact extraction use check=source_token (one literal token from text) and optionally anchor (exact marker on same line). Other checks: line, number, json. Invalid outputs retried individually. Key alone resumes unfinished items. Inspect skipped/errors. Publish all via parts=["batch:key"].',
-      {key:z.string().min(1).max(48),goal:z.string().min(1).max(1800).optional(),refs:z.array(z.string()).min(1).max(500).optional(),directory_id:z.string().optional(),mode:z.enum(['auto','text','vision']).optional(),
+    if(count)add('agent_batch','Optional large fan-out. New batch requires key and goal. For an entire folder use directory_id="G1" and OMIT refs. All immediate supported non-archive files, auto-paginated, filename order. Only for a subset, instead give refs=["F1-F300"]. Up to 500. Use mode=verbatim for full PDF text-only transcription, no model or paraphrase; scans need vision. For exact extraction use check=source_token (one literal token from text) and optionally anchor (exact marker on same line). Other checks: line, number, json. Invalid outputs retried individually. Key alone resumes unfinished items. Inspect skipped/errors. Publish all via parts=["batch:key"].',
+      {key:z.string().min(1).max(48),goal:z.string().min(1).max(1800).optional(),refs:z.array(z.string()).min(1).max(500).optional(),directory_id:z.string().optional(),mode:z.enum(['auto','text','vision','verbatim']).optional(),
         check:z.enum(['line','number','json','source_token']).optional(),anchor:z.string().min(1).max(100).optional(),
         repair_hint:z.string().min(1).max(480).optional().describe('After failed output checks only, clarify the original format with key and repair_hint. Retries unverified work only. Never change the target value.'),
         from_batch:z.string().min(1).max(48).optional().describe('Repair coverage under a NEW batch key. Supply old key, correct directory_id or refs, omit goal. Reuse only identical, verified source versions and preserve the old batch.'),
@@ -689,7 +709,8 @@ const pagepilotAgentTools = (() => {
       { refs: z.array(z.string()).min(1).max(16), focus: z.string().min(1).max(1000) }, research);
     if (tools[word+'pagepilot_object_edit']) add('agent_insert', 'Only for user-requested Word writing. Join saved chapter keys in order, insert plain text once at a fresh inspected empty main-story range handle via approved pagepilot_object_edit. Re-read to verify.',
       { keys: z.array(z.string()).min(1).max(30), handle: z.string().min(1) }, ({ keys, handle }, options) => serial(async () => {
-        if (new Set(keys).size !== keys.length || !run.emptyRanges.has(handle)) throw Error('请使用本轮检查到的空范围和不重复的章节。');
+        if(new Set(keys).size!==keys.length)throw Error('章节键重复。每个章节只能插入一次。');
+        if(!run.emptyRanges.has(handle))throw Error('缺少本轮有效的正文空范围。请用 pagepilot_objects 的 range 检查 start=end 的插入位置。');
         const text = keys.map(key => {
           const n = state.notes.find(n => n.key === key);
           if (!n || n.inserted) throw Error('章节不存在或已经插入：' + key);
@@ -717,7 +738,16 @@ const pagepilotAgentTools = (() => {
     }
     function install(key,tool){
       if (!tool.execute || !(key.startsWith(word) || key.startsWith(files))) { wrapped[key] = tool; return; }
-      wrapped[key] = { ...tool, ...scopedSchema(key,tool), execute: async (args, options) => {
+      // MCP's original adapter expects an envelope and uses "content" in
+      // output. Our projection also returns plain text and JSON scalars.
+      const adapter=typeof tool.toModelOutput==='function'?{toModelOutput:part=>{
+        const value=part.output;
+        if(typeof value==='string')return {type:'text',value};
+        if(value==null||typeof value!=='object')return {type:'json',value:value??null};
+        return tool.toModelOutput(part);
+      }}:{};
+      if(key===word+'merge_documents')tool={...tool,description:'Merge 2–500 closed DOCX files in source_filenames order, keeping editable content. Use a NEW target_filename. First document sets the theme. add_page_breaks starts each document on a new page. Do not repeat a completed merge.'};
+      wrapped[key] = { ...tool, ...scopedSchema(key,tool), ...adapter, execute: async (args, options) => {
         if(light){light=false;previous=null;}
         const act = () => execute(key, args, options);
         const value = await (key.startsWith(word) || !reads.has(label(key)) ? serial(act) : act());

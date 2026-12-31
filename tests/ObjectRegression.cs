@@ -52,6 +52,35 @@ partial class ObjectRegression {
    }finally{fixture.Close(0);doc=prior;doc.Activate();}
   }
  }
+ static void CheckDocumentIdentity(string folder){
+  var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+  object Invoke(string name,params object[] args)=>host.GetType().GetMethod(name,flags).Invoke(host,args);
+  Dictionary<string,object> Document(string name)=>(Dictionary<string,object>)Result(Invoke(name))["document"];
+  string Id()=>(string)Document("Identity")["id"];
+  string Revision()=>(string)((Dictionary<string,object>)Result(Invoke("Context",1,1))["document"])["revision"];
+  Directory.CreateDirectory(folder);
+  var file=Path.Combine(folder,"a.docx");
+  doc.SaveAs2(file,16,AddToRecentFiles:false);
+  var id=Id();var rev=Revision();var before=Document("Fingerprint");
+  Assert((string)before["id"]==id&&(bool)Invoke("MatchesWindow",before),"identity and active fingerprint agree");
+  dynamic other=app.Documents.Add();
+  try{
+   other.Content.Text=(string)doc.Content.Text;
+   string second=Id();
+   Assert(second!=id&&rev!=Revision()&&!(bool)Invoke("MatchesWindow",before),"same text in another open document has distinct identity");
+   doc.Activate();
+   Assert(Id()==id&&Revision()==rev&&(bool)Invoke("MatchesWindow",before),"switch A to B to A keeps the original document and cursor");
+   other.Activate();
+   Assert(Id()==second,"unsaved document identity survives switching");
+   doc.Activate();
+   Assert((bool)Invoke("MatchesWindow",before),"window check resolves the actual active document");
+   doc.Range(0,0).InsertBefore("edit");
+   Assert(Id()==id&&Revision()!=rev,"real edits still invalidate the text revision");
+  }finally{other.Close(0);}
+  doc.Close(0);doc=null;
+  doc=app.Documents.Open(file,ReadOnly:true,AddToRecentFiles:false);
+  Assert(Id()!=id&&Revision()!=rev&&!(bool)Invoke("MatchesWindow",before),"same path reopened cannot inherit old document binding");
+ }
  [STAThread]static void Main(string[] args){
   Console.OutputEncoding=new System.Text.UTF8Encoding(false);
   try{assembly=Assembly.LoadFrom(Path.GetFullPath(args[0]));
@@ -61,6 +90,7 @@ partial class ObjectRegression {
    foreach(string key in new[]{"DataDirectory","ProfileDirectory","LogDirectory"})settings.GetProperty(key).SetValue(config,Path.Combine(folder,key));
    assembly.GetType("PagePilot.Configuration.RuntimePaths").GetMethod("Set").Invoke(null,new[]{config,(object)Path.Combine(folder,"runtime.json")});
    tools=assembly.GetType("PagePilot.NativeTools");app=Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));app.Visible=false;doc=app.Documents.Add();doc.SetCompatibilityMode(14);doc.Content.Text="First heading\rBody ABC ABC\rLast heading\r";doc.Content.NoProofing=1;host=Activator.CreateInstance(assembly.GetType("PagePilot.Connect"));host.GetType().GetField("App",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(host,app);
+   if(args.Contains("--identity")){CheckDocumentIdentity(folder);return;}
    if(args.Contains("--graphics")){Graphics(folder,args);return;}
    CheckCompatibility(folder);
    Create("table","{\"rows\":2,\"columns\":2}");Edit("cell","text",",\"parameters\":{\"text\":\"Cell one\"}");Assert(((string)doc.Tables[1].Cell(1,1).Range.Text).Contains("Cell one"),"cell text readback");Edit("cell","split_cell",",\"parameters\":{\"rows\":1,\"columns\":2}");Assert((int)doc.Tables[1].Range.Cells.Count==5,"split merged grid count");Edit("cell","set",",\"properties\":{\"VerticalAlignment\":1,\"TopPadding\":6}");Assert((int)doc.Tables[1].Range.Cells[1].VerticalAlignment==1,"cell alignment");

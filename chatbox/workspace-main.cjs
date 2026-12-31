@@ -4,6 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const {log}=require('./event-log.cjs');
+const MAX_SOURCES = 500;
 // Log decisions only after the checkpoint is durable. Do not log a path,
 // prompt, document value, model error, session ID or write arguments.
 function logCheckpoint(task) {
@@ -254,7 +255,7 @@ class WorkspaceStore {
   }
   move(session, identifiers, target, before = '', after = '') {
     const data = this.get(session), parent = this.parent(data, target);
-    if (!Array.isArray(identifiers) || !identifiers.length || identifiers.length > 100) throw Error('每次可整理 1–100 个条目');
+    if (!Array.isArray(identifiers) || !identifiers.length || identifiers.length > MAX_SOURCES) throw Error(`每次可整理 1–${MAX_SOURCES} 个条目`);
     const selected = [...new Set(identifiers)];
     if (selected.some(s => typeof s !== 'string')) throw Error('无效条目');
     if ((before && selected.includes(before)) || (after && selected.includes(after))) return { moved: 0 };
@@ -286,7 +287,7 @@ class WorkspaceStore {
           source = data.sources.find(s => s.path.toLowerCase() === full.toLowerCase() && (s.parent || '') === parent);
           if (!source) {
             source = { id: id(), path: full, kind: stat.isDirectory() ? 'folder' : 'file', parent, order: Date.now() };
-            if (data.sources.length >= 500) throw Error('最多添加 500 个来源');
+            if (data.sources.length >= MAX_SOURCES) throw Error(`最多添加 ${MAX_SOURCES} 个来源`);
             data.sources.push(source); // A virtual reference; the disk item is not moved.
           }
         }
@@ -310,9 +311,13 @@ class WorkspaceStore {
     this.save(data); return { moved: moving.length };
   }
   add(session, paths, destination = '', filesOnly = false) {
-    if (!Array.isArray(paths) || paths.length > 100) throw Error('每次最多添加 100 个文件');
+    if (!Array.isArray(paths) || paths.length > MAX_SOURCES) throw Error(`每次最多添加 ${MAX_SOURCES} 个文件`);
     const data = this.get(session), errors = [], added = [];
     const parent = this.parent(data, destination);
+    // A fast multi-select can otherwise share a timestamp and be sorted by filename.
+    let order = [...data.sources, ...data.collections].reduce((n, s) => Math.max(n, s.order || 0), Date.now());
+    const maxBytes = preferences(this.folder).maxFileMB * 1024 * 1024;
+    const byPath = new Map(data.sources.filter(s => (s.parent || '') === parent).map(s => [s.path.toLowerCase(), s]));
     for (const input of paths) {
       try {
         if (typeof input !== 'string' || !path.isAbsolute(input) || input.startsWith('\\\\')) throw Error('请选择本机文件');
@@ -324,12 +329,13 @@ class WorkspaceStore {
         const full = fs.realpathSync.native(input), stat = fs.statSync(full);
         if ((!stat.isDirectory() || filesOnly) && !stat.isFile()) throw Error('不是普通文件');
         if (stat.isFile() && !isSupportedFilename(full)) throw Error('不支持此文件格式');
-        if (stat.isFile() && stat.size > preferences(this.folder).maxFileMB * 1024 * 1024) throw Error('超过文件大小上限，可在首选项修改');
-        let source = data.sources.find(s => s.path.toLowerCase() === full.toLowerCase() && (s.parent || '') === parent);
+        if (stat.isFile() && stat.size > maxBytes) throw Error('超过文件大小上限，可在首选项修改');
+        let source = byPath.get(full.toLowerCase());
         if (!source) {
-          if (data.sources.length >= 500) throw Error('工作区最多添加 500 个来源，请使用文件夹');
-          source = { id: id(), path: full, kind: stat.isDirectory() ? 'folder' : 'file', parent, order: Date.now() };
+          if (data.sources.length >= MAX_SOURCES) throw Error(`工作区最多添加 ${MAX_SOURCES} 个来源，请使用文件夹`);
+          source = { id: id(), path: full, kind: stat.isDirectory() ? 'folder' : 'file', parent, order: ++order };
           data.sources.push(source);
+          byPath.set(full.toLowerCase(), source);
         }
         added.push({ id: source.id + ':', name: path.basename(full), kind: source.kind });
       } catch (error) { errors.push({ name: path.basename(String(input)), message: error.message }); }

@@ -98,6 +98,27 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('120', str(self.read('text.pdf')))
         self.assertIn('workspace_view', str(self.read('scan.pdf')))
         with self.assertRaises(Exception): self.read('invalid.pdf')
+    def test_pdf_resume_on_crlf(self):
+        from unittest.mock import patch
+        requested = []
+        def pages(path, start):
+            requested.append(start)
+            yield 'page 35','文'*255+'\r\n末'
+        with patch.object(files,'pdf_units',pages):
+            start = self.read('text.pdf', start=35, max_chars=256)
+            self.assertEqual(start['next'],dict(start=35,offset=255))
+            end = self.read('text.pdf', **start['next'], max_chars=256)
+            self.assertEqual(end['units'][0]['text'],'\r\n末')
+            self.assertEqual(end['units'][0]['unit'],35)
+            self.assertIsNone(end['next'])
+            self.assertEqual(requested,[35,35])
+        # Only one character remains after the preceding page. Start the
+        # next page on the next request instead of returning a phantom unit.
+        with patch.object(files,'pdf_units',return_value=iter([('page 1','A'*255),('page 2','\r\nB')])):
+            start = self.read('text.pdf', max_chars=256)
+            self.assertEqual(len(start['units']),1)
+            self.assertEqual(start['next'],dict(start=2,offset=0))
+
     def test_04_continuation_and_revisions(self):
         result = self.read('long.txt', start=2, max_chars=512)
         self.assertEqual(result['chars'], 512); self.assertEqual(result['next'], {'start': 2, 'offset': 512})
@@ -349,6 +370,40 @@ class WorkspaceTests(unittest.TestCase):
             else:
                 self.assertEqual([r[0] for r in rows],['Title','Heading 1','Normal','Heading 1','Heading 2','Normal'])
                 self.assertEqual(rows[3][1],'Method')
+
+    def test_literal_pdf_chunk_boundaries(self):
+        import sqlite3
+        from workspace_artifacts import artifact, read_docx, transcript_paragraphs
+        many_lines = ('短行\n\n'*534)+'末尾'
+        blocks = list(transcript_paragraphs(many_lines))
+        self.assertGreater(len(blocks),1)
+        self.assertEqual('\n'.join(blocks), many_lines)
+        key = str(uuid.uuid4())
+        part = dict(kind='job',id=key,count=4,verbatim=True)
+        title = '逐页核对'
+        def put(index,text,cursor):
+            return artifact(self.wid,'append',key=key,index=index,text=text,cursor=cursor,
+                            label='样本 · 中文.pdf · page 1')
+        def publish():
+            return artifact(self.wid,'publish',title=title,parts=[part],labels=True)
+        first = 'x'*15999+'😀'
+        put(0,first,dict(at=0,start=1,offset=16000))
+        with self.assertRaises(ValueError):
+            put(0,first,dict(at=0,start=1,offset=16001))
+        put(1,'inter',dict(at=0,start=1,offset=16005))
+        put(2,'national  终',dict(at=0,start=2,offset=0))
+        with self.assertRaises(ValueError):
+            publish()
+        put(3,'第 2 页\n第二行',None)
+        path,_ = files.validated(self.wid,publish()['file_id'])
+        self.assertEqual([r[1] for r in read_docx(path)],
+                         [title,'样本 · 中文.pdf',first+'international  终\n第 2 页\n第二行'])
+        # A valid final cursor cannot prove that the intervening rows survived.
+        with sqlite3.connect(self.store/'.tasks'/(self.wid+'.artifacts.sqlite3')) as db:
+            db.execute('DELETE FROM outputs WHERE job=? AND n=1',(key,))
+        db.close()
+        with self.assertRaises(ValueError):
+            publish()
 
     def test_20_durable_outputs_and_reassembly(self):
         from workspace_artifacts import artifact

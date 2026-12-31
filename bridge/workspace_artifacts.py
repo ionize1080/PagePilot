@@ -50,9 +50,9 @@ def append(db,key,index,text,cursor,label):
         raise ValueError('成果位置超出范围。')
     with db:
         db.execute('BEGIN IMMEDIATE')
-        old = db.execute('SELECT value FROM outputs WHERE job=? AND n=?',(key,index)).fetchone()
+        old = db.execute('SELECT value,cursor FROM outputs WHERE job=? AND n=?',(key,index)).fetchone()
         if old:
-            if old[0] != value:
+            if old[0] != value or json.loads(old[1]) != cursor:
                 raise ValueError('已有同位置的中间成果，未重复写入。')
             return {'saved':True}
         last = db.execute('SELECT n,cursor FROM outputs WHERE job=? ORDER BY n DESC LIMIT 1',(key,)).fetchone()
@@ -119,6 +119,19 @@ def save_docx(path, rows):
     doc.save(str(path))
 
 
+def transcript_paragraphs(text):
+    # Bound runs of Word line breaks. A single paragraph with tens of
+    # thousands of breaks is expensive to reopen. Each paragraph boundary
+    # consumes exactly one existing newline, never a character or a space.
+    start = lines = 0
+    for match in re.finditer('\n',text):
+        lines += 1
+        if lines >= 512 or match.start()-start >= 24000:
+            yield text[start:match.start()]
+            start, lines = match.end(), 0
+    yield text[start:]
+
+
 def publish(db,workspace_id,title,parts,format,labels,breaks,layout='literal'):
     if layout not in ('literal','report'):
         raise ValueError('layout 应为 literal 或 report。')
@@ -162,14 +175,32 @@ def publish(db,workspace_id,title,parts,format,labels,breaks,layout='literal'):
         elif part['kind']=='job':
             key = part['id']
             validate_key(key)
-            last = db.execute('SELECT n,cursor FROM outputs WHERE job=? ORDER BY n DESC LIMIT 1',(key,)).fetchone()
-            if not last or last[1]!='null' or last[0]+1 != part['count']:
+            count,last = db.execute('SELECT COUNT(*),MAX(n) FROM outputs WHERE job=?',(key,)).fetchone()
+            if (not count or count != part['count'] or last+1 != count or
+                    db.execute('SELECT cursor FROM outputs WHERE job=? AND n=?',(key,last)).fetchone()[0]!='null'):
                 raise ValueError('成果尚未完成或缺段，请接续任务后再组装。')
-            entries = db.execute('SELECT n,value,label FROM outputs WHERE job=? ORDER BY n',(key,))
-            for n,value,label in entries:
-                if labels and label:
-                    add('Heading 2',label,split if n==0 else False)
-                add('Normal',value,split and n==0 and not (labels and label))
+            entries = db.execute('SELECT n,value,label,cursor FROM outputs WHERE job=? ORDER BY n',(key,))
+            if part.get('verbatim'):
+                # A chunk boundary can be in the middle of a word. Only
+                # page boundaries introduce a newline, never IPC limits.
+                buffer, size, separator = [], 0, ''
+                for n,value,label,cursor in entries:
+                    if n==0 and labels:
+                        add('Heading 2',label.rsplit(' · ',1)[0],split)
+                    size += len(value)+len(separator)
+                    if size>5000000:
+                        raise ValueError('文字层过长，请分卷。')
+                    buffer.extend((separator,value))
+                    separator='' if (json.loads(cursor) or {}).get('offset') else '\n'
+                value = ''.join(buffer)
+                blocks = transcript_paragraphs(value) if format=='docx' else (value,)
+                for index,block in enumerate(blocks):
+                    add('Normal',block,split and not labels and index==0)
+            else:
+                for n,value,label,_ in entries:
+                    if labels and label:
+                        add('Heading 2',label,split if n==0 else False)
+                    add('Normal',value,split and n==0 and not (labels and label))
         elif part['kind']=='document' and part['file_id'].startswith('documents:') and part.get('revision'):
             inputs.append((part['file_id'],part['revision']))
             path,_=files.validated(workspace_id,*inputs[-1])

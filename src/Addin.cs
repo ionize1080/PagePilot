@@ -69,7 +69,7 @@ namespace PagePilot {
   public void OnBeginShutdown(ref Array custom){Log("OnBeginShutdown");Shutdown();}
   public void OnStartupComplete(ref Array custom){Log("OnStartupComplete");}
   public void OnAddInsUpdate(ref Array custom){}
-  private void Shutdown(){HostHealth.Reset(typeof(Connect).Assembly.Location,typeof(Connect).Assembly.GetName().Version.ToString());stopping=true;aiControl?.Detach();try{if(settingsProcess!=null&&!settingsProcess.HasExited)settingsProcess.CloseMainWindow();}catch{}listener?.Dispose();listener=null;try{if(chat!=null&&!chat.HasExited)chat.CloseMainWindow();}catch{} Dispatcher?.Dispose();panes.Clear();Current=null;Log("Shutdown completed");}
+  private void Shutdown(){HostHealth.Reset(typeof(Connect).Assembly.Location,typeof(Connect).Assembly.GetName().Version.ToString());stopping=true;aiControl?.Detach();try{if(settingsProcess!=null&&!settingsProcess.HasExited)settingsProcess.CloseMainWindow();}catch{}listener?.Dispose();listener=null;try{if(chat!=null&&!chat.HasExited)chat.CloseMainWindow();}catch{} Dispatcher?.Dispose();panes.Clear();documentIds.Clear();Current=null;Log("Shutdown completed");}
   public void CTPFactoryAvailable(Office.ICTPFactory value){factory=value;Log("CTPFactoryAvailable");}
   public string GetCustomUI(string ribbonId)=>@"<customUI xmlns='http://schemas.microsoft.com/office/2009/07/customui' onLoad='RibbonLoaded'><ribbon><tabs><tab id='PagePilot' label='PagePilot'><group id='ppTools' label='文档增强'><button id='ppAI' label='AI 助手' getImage='RibbonImage' size='large' onAction='OpenAI'/><button id='ppRegex' label='正则查找替换' getImage='RibbonImage' size='large' onAction='OpenRegex'/><button id='ppNav' label='自动导航' getImage='RibbonImage' size='large' onAction='OpenNavigation'/><button id='ppSettings' label='设置' getImage='RibbonImage' size='large' onAction='OpenSettings'/></group></tab></tabs></ribbon></customUI>";
   public void OpenAI(Office.IRibbonControl c){if(Dispatcher.InvokeRequired){Dispatcher.Invoke(new Action(()=>OpenAI(c)));return;}try{LaunchChat();}catch(Exception e){MessageBox.Show(e.Message,"PagePilot");}}
@@ -187,16 +187,34 @@ namespace PagePilot {
    throw new Exception("Unknown action");
   }
   internal static string ReadRulesText(){string file=Path.Combine(Data,"heading-rules.txt");return File.Exists(file)?File.ReadAllText(file):"";}
-  private object fingerprintDocument;private string fingerprintId;
+  // Keep the RCW alive while its document is open. A path or a window is
+  // not a document identity: a window can change and a path can be reopened.
+  private readonly Dictionary<object,string> documentIds=new Dictionary<object,string>();
+  private string DocumentId(object document){
+   if(approvalDocument!=null&&!object.Equals(approvalDocument,document))AutoApprove=false;
+   if(documentIds.TryGetValue(document,out string id))return id;
+   // Prune on first observation of a new document, never on a normal read.
+   // A busy Word collection must not evict live identities mid-enumeration.
+   if(documentIds.Count!=0){
+    try{
+     dynamic docs=App.Documents;
+     int count=(int)docs.Count;
+     var open=new HashSet<object>{document};
+     for(int i=1;i<=count;i++)open.Add((object)docs[i]);
+     foreach(var key in documentIds.Keys.Where(k=>!open.Contains(k)).ToArray())documentIds.Remove(key);
+    }catch(COMException){}
+   }
+   return documentIds[document]=Guid.NewGuid().ToString("N");
+  }
   private object Fingerprint(){
-   if(App.Documents.Count==0)return new{document=(object)null};
-   dynamic d=App.ActiveDocument;if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
+   if(App.Documents.Count==0){documentIds.Clear();AutoApprove=false;return new{document=(object)null};}
+   dynamic d=App.ActiveDocument;string fingerprintId=DocumentId((object)d);
    string hash=ObjectTools.Hash(d);
    return new{document=new{path=(string)d.FullName,id=fingerprintId,hash,tracking=(bool)d.TrackRevisions,window=WordWindows.Handle(App.ActiveWindow).ToInt64(),selection=new{story=(int)App.Selection.StoryType,start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
   }
   internal object Context(int start=1,int count=10000)=>ReadContext(start,count,0,int.MaxValue,"");
   internal object ReadContext(int start,int count,int offset,int maxChars,string expectedRevision){
-   if(App.Documents.Count==0)return new{document=(object)null};
+   if(App.Documents.Count==0){documentIds.Clear();AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;var paragraphs=new List<object>();
    if(start<1||count<1||count>10000||offset<0||maxChars<128||(maxChars>60000&&maxChars!=int.MaxValue))
      throw new Exception("start 从 1 开始，count 为 1–10000，offset 从 0 开始，max_chars 为 128–60000。");
@@ -224,12 +242,12 @@ namespace PagePilot {
   // Text cursors and exact replacements use the same live-document version.
   // Object edits and approval also check the full structure fingerprint.
   internal string TextRevision(dynamic d,int total){
-   if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
+   string fingerprintId=DocumentId((object)d);
    using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.Unicode.GetBytes(
       fingerprintId+"\n"+total+"\n"+(string)d.Content.Text))).Replace("-","").Substring(0,24);
   }
   internal bool MatchesWindow(Dictionary<string,object> snapshot){
-   return snapshot.TryGetValue("id",out object id)&&Equals(id,fingerprintId)&&
+   return snapshot.TryGetValue("id",out object id)&&(int)App.Documents.Count>0&&Equals(id,DocumentId((object)App.ActiveDocument))&&
      snapshot.TryGetValue("window",out object window)&&Convert.ToInt64(window)==WordWindows.Handle(App.ActiveWindow).ToInt64();
   }
   internal object ReadSelection(int maxChars){
@@ -252,9 +270,9 @@ namespace PagePilot {
     text=text.Substring(0,n),truncated=n<text.Length,visibleLength=text.Length};
   }
   internal object Identity(){
-   if(App.Documents.Count==0)return new{document=(object)null};
+   if(App.Documents.Count==0){documentIds.Clear();AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;
-   if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
+   string fingerprintId=DocumentId((object)d);
    return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,id=fingerprintId}};
   }
   private bool ConfirmAutomatic(){float dpi=WordWindows.Dpi(WordWindows.Handle(App.ActiveWindow));using(var form=new Form{Text="PagePilot · 确认自动批准",Width=(int)(560*dpi),Height=(int)(290*dpi),Font=new System.Drawing.Font("Microsoft YaHei UI",10),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){

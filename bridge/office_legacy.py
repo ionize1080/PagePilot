@@ -138,3 +138,66 @@ def ppt_units(path):
             text.extend(text_records(position + 8, position + 8 + u32(data, position + 4)))
             unique = list(dict.fromkeys(part for part in text if part.strip()))
             yield f'legacy PPT slide {i} (text only)', '\n'.join(unique) or '[No text. Export this slide to PDF for visual inspection.]'
+
+
+def xlsb_book(package, xml):
+    """Use the standard BIFF12 reader first. Excel 2007 Beta 2 placed a
+    second reserved DWORD before the sheet ID. Verify every such sheet
+    against workbook relationships before exposing a normalized memory view.
+    The original XLSB and the global pyxlsb reader are never modified.
+    """
+    from io import BytesIO
+    from pyxlsb import biff12
+    from pyxlsb.reader import BIFF12Reader
+    from pyxlsb.workbook import Workbook
+    try:
+        return Workbook(package)
+    except KeyError as exc:
+        failure = ValueError('XLSB 工作表关系不完整或文件版本不支持。')
+        if str(exc.args[0]).startswith('xl/'):
+            raise failure from exc
+    key = 'xl/workbook.bin'
+    relations = xml(package.read('xl/_rels/workbook.bin.rels'))
+    ids = {item.get('Id') for item in relations if item.get('Type','').endswith('/worksheet')
+           and item.get('TargetMode') != 'External' and 'xl/'+item.get('Target','') in package.namelist()}
+    data = package.read(key)
+    stream = BytesIO(data)
+    reader = BIFF12Reader(stream)
+    output, seen = bytearray(), set()
+    while stream.tell() < len(data):
+        start = stream.tell()
+        tag = reader.read_id()
+        size = reader.read_len()
+        if tag is None or size is None or size > len(data)-stream.tell():
+            raise failure
+        if tag == biff12.SHEETS_END:
+            output.extend(data[start:])
+            break
+        if tag != biff12.SHEET:
+            stream.seek(size, 1)
+            output.extend(data[start:stream.tell()])
+            continue
+        rec = stream.read(size)
+        if not 24 <= size < 128 or rec[4:8] != bytes(4) or not u32(rec,8):
+            raise failure
+        end = 16+u32(rec,12)*2
+        if end+4 > size or end+4+u32(rec,end)*2 != size:
+            raise failure
+        rid = rec[16:end].decode('utf-16le')
+        if rid not in ids or rid in seen:
+            raise failure
+        seen.add(rid)
+        output.extend(data[start:stream.tell()-size-1])
+        output.append(size-4)
+        output.extend(rec[:4]+rec[8:])
+    if not seen or seen != ids:
+        raise failure
+
+    class View:
+        def open(self, name, mode='r'):
+            return BytesIO(output) if name == key else package.open(name,mode)
+
+        def close(self):
+            pass  # The caller owns the checked package.
+
+    return Workbook(View())

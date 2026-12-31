@@ -1,0 +1,133 @@
+"""Round trips for the managed merge_documents implementation and receipt."""
+from pathlib import Path
+from io import BytesIO
+from types import SimpleNamespace
+import asyncio
+import importlib.util
+import json
+import tempfile
+from zipfile import ZipFile
+
+from docx import Document
+from docx.shared import RGBColor, Pt
+from docx.enum.style import WD_STYLE_TYPE
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml import OxmlElement
+from PIL import Image
+
+spec = importlib.util.spec_from_file_location("server", Path(__file__).resolve().parents[1]/'bridge/server.py')
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+server.event = lambda *args: None
+merge = server.docx_merge
+W = merge.W
+
+
+def tempdoc(index, file, header=True):
+    d = Document()
+    style = d.styles.add_style('Detail', WD_STYLE_TYPE.PARAGRAPH)
+    style.font.size = Pt(10+index)
+    style.font.color.rgb = RGBColor(index,30,40)
+    p = d.add_paragraph('Start ',style=style)
+    p.add_run(str(index)).bold = True
+    data = BytesIO()
+    Image.new('RGB',(2,2),(index,30,40)).save(data,format='PNG')
+    p.add_run().add_picture(data)
+    t = d.add_table(2, 2)
+    t.cell(0,0).merge(t.cell(1,0)).text='竖向合并 '+str(index)
+    t.cell(1,1).text='末格'
+    p = d.add_paragraph('End '+str(index))
+    l = OxmlElement('w:hyperlink')
+    l.set(merge.R+'id',p.part.relate_to('https://example.org/'+str(index),RT.HYPERLINK,is_external=True))
+    l.append(p.add_run('reference')._r)
+    p._p.append(l)
+    if header:
+        h=d.sections[0].header.paragraphs[0]
+        h.text='页眉 '+str(index)
+        h.add_run().add_picture(data)
+    d.add_paragraph('List '+str(index),style='List Number')
+    d.add_comment(p.runs[0], 'Remark '+str(index), author='QA')
+    d.save(file)
+
+
+def failure(code, fn):
+    try:
+        fn()
+    except merge.Rejected as e:
+        assert str(e)==code, str(e)
+    else:
+        raise AssertionError(code)
+
+
+def inspect(target):
+    d=Document(target)
+    assert len(d.tables)==3 and len(d.sections)==3 and len(d.inline_shapes)==3
+    assert [s.header.paragraphs[0].text for s in d.sections]==['页眉 1','页眉 2','']
+    assert [p.style.font.size.pt for p in d.paragraphs if p.text.startswith('Start')]==[11,12,13]
+    assert [p.runs[1].bold for p in d.paragraphs if p.text.startswith('Start')]==[True]*3
+    assert [t.cell(1,0).text for t in d.tables]==['竖向合并 '+str(i) for i in (1,2,3)]
+    assert [c.text for c in d.comments]==['Remark 1','Remark 2','Remark 3']
+    assert [t.tag for t in d.element.body if t.tag in (W+'p',W+'tbl')]==[W+'p',W+'tbl',W+'p',W+'p']*3
+    assert len({n.get('id') for n in d.element.body.iter(merge.DRAW)})==3
+    assert [r.target_ref for r in d.part.rels.values()if r.is_external]==['https://example.org/'+str(i) for i in (1,2,3)]
+    ids=set()
+    for p in d.paragraphs:
+        if p.text.startswith('List '):
+            ids.add(p.style.element.find('.//'+W+'numId').get(W+'val'))
+    assert len(ids)==3
+    with ZipFile(target) as z:
+        assert z.testzip() is None
+        assert len({z.read(n) for n in z.namelist() if n.startswith('word/media/')})==3
+
+
+async def run(folder):
+    paths=[folder/f'{n}.docx' for n in (1,2,3)]
+    for i,path in enumerate(paths,1):
+        tempdoc(i,path,i!=3)
+    original=[f.read_bytes() for f in paths]
+    target=folder/'输出.docx'
+    args=dict(target_filename=str(target),source_filenames=[str(f) for f in paths])
+    failure('FILE_EXISTS',lambda:merge.prepare(dict(args,target_filename=str(paths[0]))))
+    failure('FILE_BUSY',lambda:merge.prepare(args,dict(path=str(paths[0]))))
+    failure('FILE_INVALID',lambda:merge.prepare(dict(args,source_filenames=[str(paths[0])]*2)))
+    failure('FILE_LIMIT',lambda:merge.prepare(dict(args,source_filenames=[])))
+    p=merge.prepare(args)
+    paths[1].write_bytes(original[0])
+    failure('FILE_CHANGED',p.commit)
+    paths[1].write_bytes(original[1])
+    prior=[]
+    def host(action,**kw):
+        if action=='approve':
+            prior.append(kw['name'])
+            assert json.loads(kw['arguments'])==args
+            return dict(approved=len(prior)>1)
+        assert action=='fingerprint'
+        return dict(document=None)
+    server.host=host
+    middle=server.Approval()
+    msg=SimpleNamespace(message=SimpleNamespace(name='merge_documents',arguments=args))
+    try:
+        await middle.execute(msg,None)
+    except server.ToolError as e:
+        assert str(e)=='[PP_NO_COMMIT] WORD_DENIED'
+    else:
+        raise AssertionError('approval')
+    assert not target.exists()
+    res=await middle.execute(msg,None)
+    r=res.structured_content
+    assert r['status']=='completed' and r['saved'] and r['verified'] and r['count']==3
+    assert r['audit']==dict(sections=3,tables=3,drawings=3,hyperlinks=3,orderedBody=True,relationships=True)
+    assert json.loads(res.content[0].text)==r
+    inspect(target)
+    failure('FILE_EXISTS',lambda:merge.prepare(args))
+    target=folder/'continuous.docx'
+    plan=merge.prepare(dict(args,target_filename=str(target),add_page_breaks=False))
+    plan.commit()
+    assert all(s.start_type==0 for s in Document(target).sections[1:])
+    assert original==[f.read_bytes() for f in paths]
+    assert not list(folder.glob('.pagepilot-*'))
+    print('PASS authenticated merge, approval rejection, structured receipt, separate lists, mixed text/table order, rich runs, comments, links, header isolation, embedded images, no overwrite and no source edits')
+
+
+with tempfile.TemporaryDirectory(prefix='pagepilot-merge-') as temp:
+    asyncio.run(run(Path(temp)))
