@@ -8,7 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(sys.argv[1]).resolve()
-VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.0'
+VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.1'
 prefix = f'PagePilot-{VERSION}'
 tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode('utf-8').split('\0'))
 
@@ -45,10 +45,20 @@ for filename, expected in sums.items():
 with zipfile.ZipFile(OUT / (prefix + '-source.zip')) as z:
     sources = set(files(z))
     upstream = 'upstream-source/chatbox-v1.20.3.tar.gz'
+    ffmpeg = 'upstream-source/ffmpeg-8.1.4.tar.xz'
+    dav='upstream-source/dav1d-1.6.0.tar.xz'
+    assert dav in sources
+    assert ffmpeg in sources and 'scripts/Build-Media.sh' in sources
     assert upstream in sources and 'harness/agent-decisions.js' in sources
     assert 'tests/question-frequency.cjs' in sources and 'native/pagepilot-core/Cargo.lock' in sources
     for path in sources:
         data = z.read('PagePilot/' + path)
+        if path == dav:
+            assert digest(data)=='bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7'
+            continue
+        if path == ffmpeg:
+            assert digest(data)=='8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac'
+            continue
         if path == upstream:
             assert len(data) > 1000000
             continue
@@ -61,6 +71,8 @@ with zipfile.ZipFile(OUT / (prefix + '-portable-win-x64.zip')) as z:
     read = lambda path: z.read('PagePilot/' + path)
     manifest = ledger(read('manifest.sha256'))
     assert 'native/pagepilot-core.exe' in manifest and 'PagePilot.dll' in manifest
+    assert {'Media/ffmpeg.exe','Media/ffprobe.exe','Media/Build-Media.sh','Media/COPYING.LGPLv2.1','Media/COPYING.dav1d'} <= set(manifest)
+    assert read('Media/Build-Media.sh')==(ROOT/'scripts/Build-Media.sh').read_bytes()
     assert len(manifest) > 1000
     assert set(manifest) <= runtime
     for path in runtime:

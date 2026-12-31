@@ -16,8 +16,51 @@ class ObjectRegression {
  static string Handle(string kind,string scope="{}",int index=0){var a=Args("{\"kind\":\""+kind+"\",\"scope\":"+scope+"}");a["document"]=(string)doc.FullName;var r=Result(Call("Execute",host,"pagepilot_objects",a));var rows=(ArrayList)r["objects"];Assert(rows.Count>index,"enumerate "+kind);return (string)((Dictionary<string,object>)rows[index])["handle"];}
  static void Edit(string kind,string op,string extra="",string scope="{}",int index=0){for(int attempt=0;;attempt++){string h=Handle(kind,scope,index);try{Run("pagepilot_object_edit","{\"handle\":\""+h+"\",\"operation\":\""+op+"\""+extra+"}");break;}catch(Exception e){if(attempt>=2||!e.ToString().Contains("句柄失效"))throw;System.Threading.Thread.Sleep(500);}}}
  static void Create(string kind,string parameters,string scope="{\"start\":0,\"end\":0}"){if(scope=="end"){int end=(int)doc.Content.End-1;scope="{\"start\":"+end+",\"end\":"+end+"}";}Run("pagepilot_object_create","{\"kind\":\""+kind+"\",\"parameters\":"+parameters+",\"scope\":"+scope+"}");}
+ static void CheckCompatibility(string folder){
+  dynamic prior=doc;
+  int major=(int)double.Parse((string)app.Version,System.Globalization.CultureInfo.InvariantCulture);
+  foreach(int request in new[]{12,14,15,65535}){
+   if(request==15&&major<15)continue;
+   dynamic fixture=app.Documents.Add();
+   try{
+    doc=fixture;fixture.SetCompatibilityMode(request);
+    fixture.Content.Text="PublicHiddenEnd\r";
+    fixture.Range(6,12).Font.Hidden=-1;
+    app.Selection.SetRange(0,15);
+    string path=(string)doc.FullName;
+    var selected=Result(Call("Execute",host,"pagepilot_selection",new Dictionary<string,object>{{"document",path}}));
+    Assert((string)selected["text"]=="PublicEnd"&&(int)app.Selection.Start==0&&(int)app.Selection.End==15,"hidden text excluded, selection retained");
+    int actual=(int)doc.CompatibilityMode;
+    var schema=Result(Call("Execute",host,"pagepilot_objects",new Dictionary<string,object>{{"document",path},{"kind","schema"}}));
+    var modern=(Dictionary<string,object>)schema["modern"];
+    Assert((bool)modern["checkboxControl"]==(actual>=14)&&(bool)modern["repeatingSectionControl"]==(actual>=15&&major>=15)&&
+      (bool)modern["controlColorAndAppearance"]==(actual>=15&&major>=15),"host "+major+" requested mode "+request+" effective mode "+actual);
+    var table=fixture.Tables.Add(fixture.Range(0,0),2,2);
+    table.Cell(1,1).Merge(table.Cell(2,1));
+    table.Cell(1,1).Range.Text="Keep";
+    var cells=Result(Call("Execute",host,"pagepilot_objects",new Dictionary<string,object>{{"document",path},{"kind","cell"}}));
+    var rows=(ArrayList)cells["objects"];
+    var cell=(Dictionary<string,object>)((Dictionary<string,object>)rows[0])["properties"];
+    Assert(rows.Count==3&&(string)fixture.Range((int)cell["innerStart"],(int)cell["innerEnd"]).Text=="Keep","merged cell excludes end marker");
+    Edit("cell","text",",\"parameters\":{\"text\":\"Updated\"}");
+    if(actual<14){
+     bool blocked=false;
+     try{Create("control","{\"type\":8}","end");}catch{blocked=true;}
+     Assert(blocked,"legacy checkbox blocked");
+    }else Create("control","{\"type\":8}","end");
+    Assert((int)fixture.CompatibilityMode==actual,"no implicit document conversion");
+   }finally{fixture.Close(0);doc=prior;doc.Activate();}
+  }
+ }
  [STAThread]static void Main(string[] args){
-  try{assembly=Assembly.LoadFrom(Path.GetFullPath(args[0]));tools=assembly.GetType("PagePilot.NativeTools");app=Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));app.Visible=true;doc=app.Documents.Add();doc.SetCompatibilityMode(14);doc.Content.Text="First heading\rBody ABC ABC\rLast heading\r";doc.Content.NoProofing=1;host=Activator.CreateInstance(assembly.GetType("PagePilot.Connect"));host.GetType().GetField("App",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(host,app);
+  try{assembly=Assembly.LoadFrom(Path.GetFullPath(args[0]));
+   var folder=Path.Combine(Path.GetTempPath(),"PagePilot-objects-"+Guid.NewGuid().ToString("N"));
+   var settings=assembly.GetType("PagePilot.Configuration.RuntimeSettings");
+   var config=Activator.CreateInstance(settings);
+   foreach(string key in new[]{"DataDirectory","ProfileDirectory","LogDirectory"})settings.GetProperty(key).SetValue(config,Path.Combine(folder,key));
+   assembly.GetType("PagePilot.Configuration.RuntimePaths").GetMethod("Set").Invoke(null,new[]{config,(object)Path.Combine(folder,"runtime.json")});
+   tools=assembly.GetType("PagePilot.NativeTools");app=Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));app.Visible=true;doc=app.Documents.Add();doc.SetCompatibilityMode(14);doc.Content.Text="First heading\rBody ABC ABC\rLast heading\r";doc.Content.NoProofing=1;host=Activator.CreateInstance(assembly.GetType("PagePilot.Connect"));host.GetType().GetField("App",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(host,app);
+   CheckCompatibility(folder);
    Create("table","{\"rows\":2,\"columns\":2}");Edit("cell","text",",\"parameters\":{\"text\":\"Cell one\"}");Assert(((string)doc.Tables[1].Cell(1,1).Range.Text).Contains("Cell one"),"cell text readback");Edit("cell","split_cell",",\"parameters\":{\"rows\":1,\"columns\":2}");Assert((int)doc.Tables[1].Range.Cells.Count==5,"split merged grid count");Edit("cell","set",",\"properties\":{\"VerticalAlignment\":1,\"TopPadding\":6}");Assert((int)doc.Tables[1].Range.Cells[1].VerticalAlignment==1,"cell alignment");
    int end=(int)doc.Content.End-1;Create("section_break","{\"type\":2}","{\"start\":"+end+",\"end\":"+end+"}");Assert((int)doc.Sections.Count==2,"section inserted at explicit range");Edit("section","set",",\"properties\":{\"PageSetup.DifferentFirstPageHeaderFooter\":-1,\"PageSetup.LeftMargin\":80}");Edit("header","set",",\"properties\":{\"Exists\":true}","{\"section\":1}",1);Edit("header","text",",\"parameters\":{\"text\":\"First page header\"}","{\"section\":1}",1);Assert(((string)doc.Sections[1].Headers[2].Range.Text).Contains("First page header"),"first header readback");
    end=(int)doc.Content.End-1;string point="{\"start\":"+end+",\"end\":"+end+"}";

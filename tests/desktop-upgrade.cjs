@@ -4,8 +4,9 @@
 const {app,BrowserWindow,session}=require('electron');
 const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..'),runtime=process.env.PP_TEST_RUNTIME||path.join(root,'dist');
+const wordTest=process.argv.includes('--word-corrections');
 const live=process.argv.includes('--qwen-live')?require('./qwen-dialogue.cjs'):null;
-const out=path.join(root,'.temp',live?(process.argv.includes('--frequency')?'questions-':process.argv.includes('--hard')?'difficult-':'qwen-')+live.model:'desktop-upgrade');
+const out=path.join(root,'.temp',live?(wordTest?'word-live-':process.argv.includes('--video')?'video-':process.argv.includes('--frequency')?'questions-':process.argv.includes('--hard')?'difficult-':'qwen-')+live.model:'desktop-upgrade');
 const profile=path.join(out,'profile-'+process.pid),folder=path.join(profile,'Chatbox-1.20.3');
 const client=path.join(out,'client'),rel='native/dist/renderer/js/index.TlLbGKvw.js';
 fs.mkdirSync(folder,{recursive:true});
@@ -13,9 +14,15 @@ const src=path.join(runtime,'Chatbox');
 if(!process.env.PP_TEST_REUSE||!fs.existsSync(path.join(client,rel)))fs.cpSync(src,client,{recursive:true,force:true});
 else for(const name of [rel,'native/dist/renderer/js/index.BVHwD0Ys.js','native/dist/renderer/js/InputBox.DH3jG147.js','native/dist/renderer/index.html','bootstrap.cjs','workspace-main.cjs'])
   fs.copyFileSync(path.join(src,name),path.join(client,name));
+// Do not start a test on a partial build copied during extraction.
+const changes=JSON.parse(fs.readFileSync(path.join(src,'provenance.json'),'utf8')).changes;
+const last=changes.filter(c=>'native/'+c.file===rel).at(-1);
+assert(last&&require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(client,rel))).digest('hex')===last.afterSha256,
+  'Renderer is not the completed build. Finish preparation before running the desktop test.');
 const provider={apiKey:'fixture-not-a-key',apiHost:'https://fixture.invalid/v1',
   models:[{modelId:'pagepilot-test',capabilities:['tool_use'],contextWindow:32768,maxOutput:4500}]};
 if(live){provider.models=[{modelId:live.model,type:'chat'}];provider.apiHost=live.apiHost;}
+if(live&&process.argv.includes('--video'))provider.models[0].capabilities=['vision','tool_use'];
 const alternate={apiKey:'synthetic-credential',apiHost:'https://other.fixture.invalid/v1',
   models:[{modelId:'legacy-id',type:'chat',capabilities:[],contextWindow:24576}]};
 const settings={providers:{openai:provider,deepseek:alternate},defaultChatModel:{provider:'openai',model:provider.models[0].modelId},
@@ -28,10 +35,11 @@ fs.mkdirSync(ws,{recursive:true});
 fs.writeFileSync(path.join(ws,'sessions.json'),JSON.stringify({[require('node:crypto').createHash('sha256').update('fixture-session').digest('hex')]:id}));
 fs.writeFileSync(path.join(ws,id+'.json'),JSON.stringify({id,sources:[],collections:[{name:'旧版资料',id:'01'}]}));
 Object.assign(process.env,{PAGEPILOT_PROFILE:profile,PAGEPILOT_ROOT:runtime,PAGEPILOT_LOGS:out,
-  PAGEPILOT_PIPE:'PagePilot-'+'d'.repeat(32),PAGEPILOT_TOKEN:'t'.repeat(64)});
+  ...wordTest?{}:{PAGEPILOT_PIPE:'PagePilot-'+'d'.repeat(32),PAGEPILOT_TOKEN:'t'.repeat(64)}});
 const state={mode:'window',automatic:false,revision:1};
 const host=path.join(client,'host.cjs');
-require.cache[host]={exports:async action=>action==='identity'?{document:{id:'qa',name:'年度复核.docx',path:'fixture.docx'}}:action==='ping'?{state}:state};
+const fixture=wordTest&&require(host);
+require.cache[host]={exports:async action=>wordTest&&action==='identity'?fixture(action):action==='identity'?{document:{id:'qa',name:'年度复核.docx',path:'fixture.docx'}}:action==='ping'?{state}:state};
 if(live)live.setup({app,session,profile});
 else app.on('ready',()=>session.defaultSession.webRequest.onBeforeRequest({urls:['https://*/*','http://*/*']},(_,cb)=>cb({cancel:true})));
 const log=s=>fs.appendFileSync(path.join(out,'test.log'),s+'\n');
@@ -117,7 +125,7 @@ async function send(s,mouse=false){
   log('PASS prior model selection and existing workspace');
   await js("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='保存')?.click()");await wait(310);
   if(live){
-    const run=process.argv.includes('--frequency')?require('./question-frequency.cjs'):process.argv.includes('--hard')?require('./agent-challenges.cjs').test:live.test;
+    const run=wordTest?require('./word-live.cjs'):process.argv.includes('--video')?require('./video-live.cjs').test:process.argv.includes('--frequency')?require('./question-frequency.cjs'):process.argv.includes('--hard')?require('./agent-challenges.cjs').test:live.test;
     await run({js,qa,until,wait,send,log,shot});
     assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8')).settings.providers.openai.apiKey,provider.apiKey);
     log('PASS live '+live.model);app.exit(0);return;

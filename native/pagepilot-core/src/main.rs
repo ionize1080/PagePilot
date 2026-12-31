@@ -17,7 +17,7 @@ use std::path::Path;
 use json::{obj, Value};
 use text::{DecodeError, GrepTarget};
 
-const VERSION: &str = "0.6.0";
+const VERSION: &str = "0.6.1";
 
 fn handle_request(req: &Value) -> Value {
     let op = match req.get("op").and_then(Value::as_str) {

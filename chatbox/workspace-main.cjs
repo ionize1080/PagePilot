@@ -3,7 +3,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const {log}=require('./event-log.cjs');
+// Log decisions only after the checkpoint is durable. Do not log a path,
+// prompt, document value, model error, session ID or write arguments.
+function logCheckpoint(task) {
+  if(!task||!Number.isSafeInteger(task.steps))return;
+  const id=crypto.createHash('sha256').update(JSON.stringify([task.workspace,task.user])).digest('hex').slice(0,12);
+  const prefix='task='+id+' step='+task.steps;
+  const last=task.actions?.at?.(-1);
+  if(last&&last.step===task.steps&&['DENIED','CHANGED','OVERLAP','UNSUPPORTED','AMBIGUOUS','INVALID','ROLLED_BACK'].includes(last.reason))
+    log('write.not_applied',prefix+' code='+last.reason);
+  if(task.status==='paused'||task.status==='done'){
+    const reason=task.pending?'unconfirmed':task.wordReview?'word_review':task.status==='done'?'complete':
+      task.planItems?.some?.(item=>item?.status==='blocked')?'blocked':task.pauseCode||'interrupted';
+    log('task.'+task.status,prefix+' reason='+(['unconfirmed','word_review','complete','blocked','interrupted','cycle','access','network','io','space','busy','throttle','input','source','vision','format'].includes(reason)?reason:'other'));
+  }
+}
 const extensions = ['pdf','txt','md','markdown','html','htm','csv','tsv','json','yaml','yml','xml','log','tex','rtf','doc','docx','docm','xls','xlsx','xlsm','ppt','pptx','pptm','odt','ods','odp','epub','png','jpg','jpeg','webp','gif','bmp','tif','tiff'];
+extensions.push('wps','wpt','et','ett','dps','dpt','uot','uos','uop','uof','ofd','xps','oxps','fodt','fods','fodp','fodg','odg','otg','odm','odi','oth','msg');
+extensions.push('mp4','mov','m4v','3gp','3g2','mkv','webm','avi','flv','wmv','asf','mpeg','mpg','vob','m2ts','mxf','ogv','m2v');
 extensions.push('pps','ppsx','ppsm','pot','potx','potm','dot','dotx','dotm','xlt','xltx','xltm','xlsb','ott','ots','otp','jsonl','ndjson','ini','rst','jfif','avif');
 extensions.push('zip','rar','7z','tar','tgz','gz','xz','bz2','zst','heic','heif','jpe','jp2','j2k','ico','ppm','pgm','pbm','tga','apng');
 extensions.push(
@@ -402,7 +420,11 @@ function install({ ipcMain, dialog, primary, folder, root }) {
       const unique=[...new Map(sources.map(s=>[JSON.stringify([s.id,s.revision]),s])).values()];
       return unique.length ? store.worker('verify_task', { workspace_id:task.workspace, sources:unique }) : [];
     }
-    if (action === 'checkpoint') return store.checkpoint(session, args.workspace_id, args.task);
+    if (action === 'checkpoint') {
+      const result=await store.checkpoint(session,args.workspace_id,args.task);
+      try{logCheckpoint(args.task);}catch{} // Diagnostics cannot affect a receipt.
+      return result;
+    }
     if (action === 'clearTask') return store.task(session, args.workspace_id, null);
     if (action === 'preferences') return args.value ? savePreferences(folder, args.value) : preferences(folder);
     if (action === 'adopt') { store.adopt(args.from, session, args.workspace_id); return {}; }
@@ -437,7 +459,7 @@ function install({ ipcMain, dialog, primary, folder, root }) {
     if (action === 'choose') {
       const selection = await dialog.showOpenDialog(win, { title: args.folder ? '选择工作区文件夹' : '添加参考文件',
         properties: args.folder ? ['openDirectory'] : ['openFile', 'multiSelections'],
-        ...(args.folder ? {} : { filters: [{ name: '文档与图片', extensions }] }) });
+        ...(args.folder ? {} : { filters: [{ name: '文档、代码与媒体', extensions },{ name:'所有文件',extensions:['*'] }] }) });
       return selection.canceled ? { cancelled: true } : store.add(session, selection.filePaths, args.parent);
     }
     if (action === 'add') return store.add(session, args.paths, args.parent);

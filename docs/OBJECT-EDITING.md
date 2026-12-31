@@ -51,3 +51,26 @@ Word 2010 基础类型可用；复选框同时要求文档兼容模式 ≥14。�
 ## 明确边界
 
 这是常用对象编辑面的扩展，不是完整 Word 对象模型。没有任意 COM 执行入口。OLE 提供枚举、尺寸、图标和链接属性，不启动嵌入程序或编辑其内部文档；图表提供类型、标题、图例、样式及数据系列，未覆盖所有轴和数据标签选项；OMath 提供整体线性表达式和排版转换，未暴露所有公式内部节点。未新增 Word 原生文档比较、任务级修订归属、复杂公式节点编辑、SmartArt 或数字一致性核对业务。上游工具的所有边界并未逐项重写或认证；复杂嵌套/合并结构仍受 Word 对象模型限制。
+
+## 页眉页脚横线
+
+1. 从 `pagepilot_context` 取得文档路径。调用 `pagepilot_header_lines`，指定 `area` 为 `header` 或 `footer`。从 `start` 节起，每次检查 1 至 32 节。检查 `warnings`、`truncated` 和后续页。每个故事范围最多检查前 256 段及前 128 个浮动形状。形状计数为 -1 表示接口不可用。
+2. 在 `groups` 中核对常规、首页或偶数页。`section` 到 `through` 是共享该页眉或页脚的完整节范围。`borders` 报告空段落和带文字段落的上、下边框。表格、浮动线条或内嵌对象需要单独检查。
+3. 仅复制 `removable` 为真的目标。传入同一 `area`、这次检查的 `revision` 作为 `expected_revision`，以及 1 至 32 个 `target` 作为 `targets`。调用 `pagepilot_remove_header_lines` 后再次检查。请求只覆盖共享范围的一部分时，先保留原状，不擅自断开链接。
+4. 操作保留段落本身、相反边框、页码域和样式。修订、保护、控件、表格内段落和自动更新样式有额外限制。保存须单独发起。
+
+## 正文与对象
+
+`pagepilot_replace_batch` 使用正文 `revision`，每项给出段落序号、唯一原文和新文本。每批最多 32 项，每项原文和新文本各 1 至 512 个 UTF-16 单位。校验整批后按位置倒序替换并逐段回读。歧义、重叠、表格和域等会在写入前拒绝，可按返回的序号单独处理。避免用此工具替换富文本和特殊对象。
+
+`pagepilot_objects` 的 `paragraph` 包含上下边框、样式和表内标记。合并单元格请枚举 `cell` 并核对 `innerStart` 和 `innerEnd`。对象文字替换必须显式传入 `parameters.text`，禁止用整段替换抹去域或内嵌对象。创建表格、目录、域、图片、控件和公式时明确给出起止位置。只插入时二者相等。
+
+微软文档可参阅 [删除横线](https://support.microsoft.com/en-us/word/remove-a-line-in-word)、[段落边框](https://learn.microsoft.com/en-us/office/vba/api/word.paragraph.borders)、[节间链接](https://learn.microsoft.com/en-us/office/vba/api/word.headerfooter.linktoprevious)、[页眉页脚存在性](https://learn.microsoft.com/en-us/office/vba/api/word.headerfooter.exists)、[范围内单元格](https://learn.microsoft.com/en-us/office/vba/api/word.range.cells)和[自定义撤销记录](https://learn.microsoft.com/en-us/office/vba/api/word.undorecord.startcustomrecord)。
+
+## 选区与离线文件
+
+`pagepilot_selection` 在用户明确提及选中文字时按需调用。返回活动窗口的普通文本选区，默认最多 4000 个 UTF-16 单位。插入点、列块和图形不返回文字。范围偏移属于对应的故事范围，隐藏文字与域代码不参与可见文字计数。
+
+关闭的 DOCX 可使用 `search_and_replace` 或 `track_replace`。工具对正文及表格中的普通段落做精确匹配，允许命中跨越多个格式片段。新文字继承第一个命中片段的格式，其余内容保留原格式。不会在新文字里继续查找。包含域、既有修订、超链接或特殊对象等复杂结构的段落保留，检查回执中的 `skippedParagraphs`。已开启修订的文件只能使用保留修订的写入。上限为 100 MiB 文件、单部件 64 MiB、1 万次命中和 200 万个新字符。
+
+更多设计依据见[接口和社区问题核对](WORD-DEVELOPER-REVIEW-v0.6.1.md)。

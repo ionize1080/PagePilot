@@ -20,12 +20,22 @@ namespace PagePilot {
   internal static object Execute(Connect host,string name,Dictionary<string,object>a){
    if(host.App.Documents.Count==0)throw new Exception("没有打开的文档。");dynamic doc=host.App.ActiveDocument;
    if(name=="pagepilot_context")return host.Context();
+   if(name=="pagepilot_replace_check"||name=="pagepilot_replace_batch")
+    return TextCorrections.Execute(host,doc,a,name=="pagepilot_replace_check");
+   if(name=="pagepilot_remove_header_lines"||name=="pagepilot_header_lines_check")
+    return HeaderLines.Remove(host,doc,a,name=="pagepilot_header_lines_check");
    // Bind mutations to the explicit full name returned by context.
    if(S(a,"document")!=(string)doc.FullName)throw new Exception("活动文档与请求不一致，请重新读取上下文。");
+   if(name=="pagepilot_selection")return host.ReadSelection(I(a,"max_chars",4000));
+   if(name=="pagepilot_header_lines")return HeaderLines.Inspect(doc,a);
    if(name=="pagepilot_objects")return ObjectTools.Inspect(doc,a);
    if(name=="pagepilot_embedded_snapshot")return ObjectTools.ExportReference(doc,a);
-   if(name=="pagepilot_object_edit")return ObjectTools.Edit(doc,a);
-   if(name=="pagepilot_object_create")return ObjectTools.Create(doc,a);
+   if(name=="pagepilot_object_edit"||name=="pagepilot_object_create"||name=="pagepilot_object_edit_check"||name=="pagepilot_object_create_check"){
+    bool preview=name.EndsWith("_check",StringComparison.Ordinal);
+    bool edit=name.StartsWith("pagepilot_object_edit",StringComparison.Ordinal);
+    if(preview||a.ContainsKey("snapshot"))return ObjectTools.CheckedChange(host,doc,a,edit,preview);
+    return edit?ObjectTools.Edit(doc,a):ObjectTools.Create(doc,a);
+   }
    if(name=="pagepilot_inspect_objects"){
     var fields=new List<object>();foreach(dynamic field in doc.Fields)fields.Add(new{code=(string)field.Code.Text,result=(string)field.Result.Text});
     var controls=new List<object>();foreach(dynamic c in doc.ContentControls)controls.Add(new{id=(string)c.ID,title=(string)c.Title,tag=(string)c.Tag,text=(string)c.Range.Text});

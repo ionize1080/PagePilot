@@ -22,12 +22,37 @@ const pagepilotRecovery=(()=>{
       .replace(/(?:Bearer\s+|(?:api[_-]?key|authorization)\s*[:=]\s*)\S+|sk-[\w-]{8,}/ig,'[已隐藏]')
       .replace(/(https?:\/\/[^\s?#]+)[?#]\S+/gi,'$1').replace(/\s+/g,' ').slice(0,360);
   }
+  // Accept only the managed Word bridge's complete error frame. A marker
+  // in a document, quoted exception, other tool or prose is not a receipt.
+  function wordRejection(error,name){
+    const msg=String(error?.message||error);
+    const prefix="Error calling tool '"+name+"': ";
+    const frame=msg.startsWith(prefix)?msg.slice(prefix.length):msg;
+    if(name==='word_live_replace_text'){
+      const find=/^\[PP_NO_COMMIT\] WORD_(FIND_INPUT|TRACKING)$/.exec(frame);
+      if(find)return find[1];
+    }
+    if(name==='track_replace'||name==='search_and_replace'){
+      const file=/^\[PP_NO_COMMIT\] WORD_(FILE_(?:INVALID|CHANGED|BUSY|TRACKED|MISS|COMPLEX|LIMIT))$/.exec(frame);
+      if(file)return file[1];
+    }
+    if(name==='pagepilot_replace_batch'){
+      const item=/^\[PP_NO_COMMIT\] WORD_(AMBIGUOUS|UNSUPPORTED|OVERLAP|INVALID)@([1-9]|[12]\d|3[0-2])$/.exec(frame);
+      if(item)return item[1];
+    }
+    return /^\[PP_NO_COMMIT\] WORD_(CHANGED|DENIED|INVALID|UNSUPPORTED|OVERLAP|AMBIGUOUS|ROLLED_BACK|LINKED|OBJECT_INVALID|STALE_HANDLE|PROTECTED|UNDO_BUSY|ARGUMENTS|PREFLIGHT)$/.exec(
+      frame)?.[1];
+  }
   function classify(error){
     const list=[];
     for(let e=error;e&&list.length<5&&!list.includes(e);e=e.cause||e.lastError||e.originalError)list.push(e);
     const msg=list.map(e=>[e.name,e.code,clean(e)].join(' ')).join(' ');
     const code=Number(list.map(e=>e.statusCode??e.status??e.response?.status).find(c=>Number.isInteger(Number(c)))||
       msg.match(/(?:HTTP(?: status)?|status(?: code)?|ApiError)[\s:=(]+([45]\d\d)\b/i)?.[1]);
+    if(/\[PP_NO_COMMIT\] WORD_(FILE_|FIND_INPUT|TRACKING)/.test(msg))return 'input';
+    if(/\[PP_NO_COMMIT\] WORD_DENIED|User denied this operation/i.test(msg))return 'canceled';
+    if(/\[PP_NO_COMMIT\] WORD_(CHANGED|STALE_HANDLE)|Document or selection changed during approval/i.test(msg))return 'changed';
+    if(/\[PP_NO_COMMIT\] WORD_(INVALID|UNSUPPORTED|OVERLAP|AMBIGUOUS|ROLLED_BACK|LINKED|OBJECT_INVALID|PROTECTED|UNDO_BUSY|ARGUMENTS|PREFLIGHT)/.test(msg))return 'input';
     if(/AbortError|epipe.*cancel|cancelled by user|拒绝操作|未批准|取消操作|已取消/i.test(msg))return 'canceled';
     if([401,402,403].includes(code)||/quota.*exceed|insufficient[_ ](?:balance|quota)|invalid.api.key|额度不足|余额不足|超出配额|授权不足/i.test(msg))return 'access';
     if(/ENOSPC|disk (?:is )?full|磁盘空间/i.test(msg))return 'space';
@@ -136,6 +161,41 @@ const pagepilotRecovery=(()=>{
       return {type,message:'工具名无效',next:'在当前清单核对 '+(local||'agent_tools')+'，本地 agent 工具没有 MCP 前缀。检查参数类型和写入状态后再调用。'};
     }
     const message=clean(error),name=tool.split('__').at(-1);
+    const code=!pending&&wordRejection(error,name);
+    if(code){
+      if(name==='track_replace'||name==='search_and_replace'){
+        const detail={FILE_CHANGED:'审批期间原件改变',FILE_INVALID:'原件、路径或格式不支持',
+          FILE_BUSY:'文件被占用或不可写',FILE_TRACKED:'文档已启用修订，需要保留修订',
+          FILE_MISS:'找不到原文',FILE_COMPLEX:'仅在复杂结构中找到原文',FILE_LIMIT:'替换超出安全限额',
+          ARGUMENTS:'原文为空、参数无效或替换前后相同',PROTECTED:'文档受保护'};
+        if(detail[code])return {type,message:detail[code]+'，未写入。',next:'重新核对来源、范围及文档状态，保留保护和修订。先完成其他独立部分。'};
+      }
+      const header=name==='pagepilot_remove_header_lines';
+      const object=name==='pagepilot_object_edit'||name==='pagepilot_object_create';
+      const reason={
+        STALE_HANDLE:'对象句柄已失效。请重新枚举，勿沿用旧句柄。',
+        FIND_INPUT:'Word 原生查找需要非空原文，每段查找或替换最多 255 个 UTF-16 单位，不能含单元格标记等控制符。可改用精确段落定位。',
+        TRACKING:'保留修订设置。请核对唯一位置，按需使用 track_changes=true 和 replace_all=false 逐处修改，不重复处理已修订的原文。',
+        UNDO_BUSY:'Word 正在执行其他撤销组。本次未写入，待其他操作完成后核对。',
+        PROTECTED:'文档只读或受保护。保留保护状态，继续可读部分。',
+        LINKED:'页眉或页脚链接范围不符。不可扩大到用户未指定的节或擅自取消链接。',
+        ARGUMENTS:'参数与工具定义不符，尚未提交。检查工具定义、必填字段和类型。',
+        OBJECT_INVALID:'对象、范围或属性不适用。用 pagepilot_objects 的 schema 和实际对象属性核对。合并表格按 cell 枚举，避免依赖行列编号。',
+        PREFLIGHT:'Word 预检未通过，尚未写入。检查文档状态和目标对象。',
+        CHANGED:'审批时文档或定位已变化，本次未写入。',
+        DENIED:'用户未批准，本次未写入。没有新指令不得再次请求或换工具写入。',
+        INVALID:header?'目标边框不存在或格式有误。复制最新的 target 对象。':'本批未写入。每批 1–32 处，使用不同的非空原文和替换文本，每项最多 512 字符。',
+        UNSUPPORTED:header?'目标不可改。跳过表内段落、控件、修订、保护或自动更新样式。':'本批未写入。仅支持可编辑、无修订的普通正文段落，避开表格、域和控件。',
+        OVERLAP:header?'目标边框重复，请去重。':'本批未写入。目标重叠，请合并同一段的相关改动。',
+        AMBIGUOUS:'本批未写入。原文缺失或不唯一，请带上相邻文字再定位。',
+        ROLLED_BACK:'本批未完成，已核实回滚。请先检查文档。'
+      }[code];
+      const item=name==='pagepilot_replace_batch'&&message.match(/@(\d+)$/)?.[1];
+      return {type,message:(item?'第 '+item+' 项有误。':'')+reason,next:code==='DENIED'?advice.canceled:
+        '本次没有写入。'+(header?'重新读取 pagepilot_header_lines，核对 area、整组节和 revision。':
+         object?'用 pagepilot_objects 重新定位和核对。':'检查最新 pagepilot_context 和已完成项。')+
+        '缩小到可独立完成的部分，修正后按原审批规则提交。暂时跳过受阻项，继续其他工作，最后说明缺口。'};
+    }
     let next=advice[type];
     if(!pending&&['input','source','format','unknown'].includes(type)){
       if(type==='format')
@@ -237,5 +297,5 @@ const pagepilotRecovery=(()=>{
     }
     return calls.size>0&&calls.size===seen.size;
   }
-  return {create,clean,classify,transient,hint,completeStep,delayFor,continuation};
+  return {create,clean,classify,transient,wordRejection,hint,completeStep,delayFor,continuation};
 })();

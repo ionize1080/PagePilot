@@ -7,7 +7,7 @@ import zipfile
 parser=argparse.ArgumentParser()
 parser.add_argument('--output',required=True)
 parser.add_argument('--chatbox-source',required=True)
-parser.add_argument('--version',default='0.6.0')
+parser.add_argument('--version',default='0.6.1')
 args=parser.parse_args()
 repo=Path(__file__).resolve().parents[1]
 out=Path(args.output).resolve()
@@ -21,7 +21,7 @@ version=args.version
 if not __import__('re').fullmatch(r'\d+\.\d+\.\d+(?:-[a-z0-9.]+)?',version):raise ValueError('Invalid release version')
 portable=out/f'PagePilot-{version}-portable-win-x64.zip'
 with zipfile.ZipFile(portable,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
-    for name in ['PagePilot.dll','PagePilot.Manager.exe','manifest.sha256','Python','Browser','Chatbox','bridge','vendor']:
+    for name in ['PagePilot.dll','PagePilot.Manager.exe','manifest.sha256','Python','Browser','Chatbox','bridge','vendor','Media']:
         p=repo/'dist'/name
         if not p.exists():raise FileNotFoundError(p)
         # Runtime node_modules are required; filter only caches here.
@@ -48,6 +48,14 @@ with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
     for name in ['build.ps1','global.json','README.md','LICENSE','THIRD-PARTY-NOTICES.md','Enable.cmd','Disable.cmd','Enable-Machine.cmd','Disable-Machine.cmd','Rollback-Machine.cmd','Manager-Machine.cmd','Replace-Machine.cmd','requirements-lock.txt','runtime.example.json']:
         z.write(repo/name,'PagePilot/'+name)
     z.write(args.chatbox_source,'PagePilot/upstream-source/chatbox-v1.20.3.tar.gz')
+    media=repo/'.temp/media/ffmpeg-8.1.4.tar.xz'
+    if hashlib.sha256(media.read_bytes()).hexdigest()!='8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac':
+        raise ValueError('FFmpeg source checksum mismatch')
+    z.write(media,'PagePilot/upstream-source/'+media.name)
+    dav=repo/'.temp/media/dav1d-1.6.0.tar.xz'
+    if hashlib.sha256(dav.read_bytes()).hexdigest()!='bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7':
+        raise ValueError('dav1d source checksum mismatch')
+    z.write(dav,'PagePilot/upstream-source/'+dav.name)
 hashes=[]
 for p in [portable,source]:
     digest=hashlib.file_digest(p.open('rb'),'sha256').hexdigest()

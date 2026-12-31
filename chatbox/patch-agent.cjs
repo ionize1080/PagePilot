@@ -7,7 +7,7 @@ function apply(patch, append) {
     agent_publish:'生成文稿',agent_insert:'插入章节',agent_note:'记录进展',workspace_list:'列出资料',workspace_find:'查找资料',workspace_outline:'查看文件结构',
     workspace_read:'读取资料',workspace_search:'检索原文',workspace_grep:'全文检索',workspace_read_batch:'批量读取',workspace_view:'查看页面或图片',workspace_excel_info:'检查 Excel 版本',
     workspace_excel_read:'读取工作表',workspace_excel_edit:'计算并保存底稿',workspace_analyze:'分析数据',pagepilot_view:'查看 Word 画面',pagepilot_context:'读取 Word 正文',
-    pagepilot_read_embedded:'查看内嵌资料',pagepilot_capabilities:'检查 Word 功能',pagepilot_objects:'定位文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象'};
+    pagepilot_read_embedded:'查看内嵌资料',pagepilot_capabilities:'检查 Word 功能',pagepilot_objects:'定位文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象',pagepilot_replace_batch:'批量修正正文',pagepilot_selection:'读取选区',pagepilot_header_lines:'检查页眉页脚横线',pagepilot_remove_header_lines:'移除段落边框'};
   patch(renderer,'function getToolName(eu){return{query_knowledge_base:',
     'function getToolName(eu){if(typeof eu==="string"&&/^(agent_|mcp__pagepilot_(workspace|word)__)/.test(eu)){const label=('+JSON.stringify(labels)+')[eu.split("__").at(-1)];if(typeof label==="string")return label}return{query_knowledge_base:');
   for(const tail of ['ou','uu'])patch(renderer,'lh:1,children:getToolName(eu.toolName)}),'+tail+'?',

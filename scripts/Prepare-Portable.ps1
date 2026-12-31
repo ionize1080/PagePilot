@@ -11,6 +11,12 @@ function Fetch-Pinned($Url,$Name,$Sha) {
  return $file
 }
 & (Join-Path $repo 'build.ps1') -OfficePiaPath $OfficePiaPath
+# Build the standalone, network-disabled Windows media tools from pinned sources.
+Push-Location $repo
+try {
+ & wsl.exe --exec bash scripts/Build-Media.sh
+ if($LASTEXITCODE -ne 0){throw 'Media build failed. See scripts/Build-Media.sh for Ubuntu build requirements.'}
+} finally { Pop-Location }
 $py=Fetch-Pinned 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' 'python.zip' '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3'
 Expand-Archive -LiteralPath $py -DestinationPath (Join-Path $dist 'Python') -Force
 & $BuildPython -m pip install --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 --target (Join-Path $dist 'Python\Lib\site-packages') -r (Join-Path $repo 'requirements-lock.txt')

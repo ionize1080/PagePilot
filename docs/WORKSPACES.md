@@ -37,11 +37,20 @@ AI 先用 `workspace_list` 列目录，或 `workspace_find` 递归发现文件�
 | XLSX/XLSM/XLS | 工作表和单元格坐标、字面值、公式及缓存值；普通读取不重新计算。分析工具另执行受支持计算。 |
 | PPTX/PPTM | 幻灯片文字、表格、可读取的图表系列和备注；图片单独读取。不是完整页面渲染。 |
 | PPSX/PPSM、POTX/POTM、DOTX/DOTM、XLTX/XLTM | 放映文件及模板按对应 Office 文档解析。文字、图表、备注和嵌入图片的限制与其对应格式一致。 |
+| WPS / WPT、ET / ETT、DPS / DPT | 校验内部文档流后按 Word、Excel、PowerPoint 兼容容器读取，部分文字文件支持 RTF。扩展名不保证兼容。专有、加密或损坏版本请先用 WPS 导出 OOXML 或 PDF。 |
+| OFD、XPS / OXPS、UOF / UOT / UOS / UOP、FODT / FODS / FODP / FODG、MSG | 提取可识别的文字。OFD、XPS 按文档索引读取页面。无文字层、特殊字体映射和复杂版式可能缺失。 |
+| MP4、MOV、M4V、3GP / 3G2、MKV、WebM、AVI、WMV / ASF、MTS / M2TS / TS、MXF、MPEG / MPG、M2V、VOB、OGV、FLV | 本地解码。支持常见 H.264、HEVC、AV1、VP8 / VP9、ProRes 等，具体取决于容器、编码及数据完整性。TS / MTS 先检查传输流同步标记。 |
 | XLSB | 按工作表和行读取缓存值，不提供原公式或重算。 |
 | 旧 DOC/PPT、PPS、DOT、POT、XLT | 直接解析二进制文档或表格，不启动 Office。复杂版式及专有对象可能不完整。 |
 | MD/TXT/CSV/TSV/JSON/XML/YAML/日志/TeX | 文字块或行；保留位置，长块通过偏移量继续读取。 |
 | HTML/RTF/ODT/ODS/ODP/EPUB | 提取正文文本；HTML 不执行脚本、不访问远端资源。复杂结构不保证完整还原。 |
 | PNG/APNG、JPEG/JFIF、HEIC/HEIF、WebP、GIF、BMP、TIFF、AVIF、JPEG 2000、ICO、PPM/PGM/PBM、TGA | 按需输出图片或帧，最长边 1568 像素。模型必须具备视觉能力。 |
+
+### 查看视频
+
+`workspace_outline` 返回时长、分辨率、编码、旋转和轨道摘要。`workspace_read` 可读第一条兼容的内嵌文字字幕。没有语音转写或自动 OCR。`workspace_view` 默认把 6 个时间点拼成一张带时间码的 JPEG。横屏拼图为 1200 × 506，竖屏拼图为 810 × 888。可用 `start_seconds` 和 `end_seconds` 缩小时间范围，用 `at_seconds` 单取一帧并加 `region` 放大。时间码是请求位置，短暂事件可能漏掉。图片按需发给当前视觉模型，原视频留在本地。
+
+便携包通过本机 Media 目录执行禁用网络的 FFmpeg 和 ffprobe，无需另装。保持工作区文件授权、版本和大小限制。超过单文件上限时，请在设置里调整或先剪出片段。解码超时或遇到专有相机 RAW 时，可先转换为常见 MP4。
 
 扫描 PDF 没有文字层时，文字读取明确提示改用视觉；本地没有把 OCR 当成已完成的文字解析。多模态已用 Qwen 的 OpenAI 兼容接口实测；其他供应商适配需分别验证。加密、损坏、未知格式返回明确失败，不把乱码或预览图标当成正文。需要 Office 完整版式时可先导出 PDF。
 
@@ -98,3 +107,5 @@ ZIP 由内置 Python 处理。RAR、RAR5、7z 和 TAR 使用 Windows 自带的 l
 工作区保存在所配置 profile 目录下的 `Workspaces`，底稿在 `Workspaces/results/<工作区ID>`；不在版本安装目录。重启、切换聊天或启用新版本不会自动删除。用户可在“分析底稿”中导出完整 XLSX 或确认删除，默认一直保留。备份/迁移时保留整个 profile 目录。
 
 发布仍为完整准便携 ZIP、源码 ZIP 和 SHA-256；无需安装 Excel 或额外 Python/文档解析程序。保留旧版本目录，关闭 Word，在新目录运行管理器“启用此版本”，沿用原 profile/data 设置。
+
+批量读取每个片段默认返回最多 16 个内容单元，共享字符预算仍然有效。`incomplete_requests` 列出还有后续内容、被跳过或解析失败的请求序号，从 1 开始。需要全量复算时逐项核对后续游标和失败项。

@@ -1,6 +1,6 @@
 [package]
 name = "pagepilot-core"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "High-performance zero-dependency native accelerator for PagePilot workspace scanning, code/text reading, search, grep, and symbol outlining."
 license = "GPL-3.0-only"

@@ -4027,6 +4027,172 @@
     "source": "PagePilot"
   },
   {
+    "name": "pagepilot_selection",
+    "description": "Read only the current Word selection when the user refers to selected text. Exact document.path required. Returns visible text of a normal selection only, excluding hidden text and field codes, capped at 1..16000 UTF-16 units. Empty at a caret. Offsets are within this story (1 body, 5 text frame, 6..11 header/footer). Never use another story's positions in body edits. Re-inspect before editing.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "max_chars": {
+          "default": 4000,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "type": "object"
+    },
+    "readOnly": true,
+    "source": "PagePilot"
+  },
+  {
+    "name": "pagepilot_replace_batch",
+    "description": "Apply 1..32 related plain-text corrections together, one approval and undo group. Use pagepilot_context document.path and revision. Each {paragraph: 1-based index, old: unique exact literal within that paragraph, new: replacement} must match the ORIGINAL text. No overlaps, controls, tables, fields or tracked changes. Read back. Does not save to disk.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "replacements": {
+          "items": {
+            "properties": {
+              "paragraph": {
+                "type": "integer"
+              },
+              "old": {
+                "type": "string"
+              },
+              "new": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "paragraph",
+              "old",
+              "new"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "document",
+        "expected_revision",
+        "replacements"
+      ],
+      "type": "object"
+    },
+    "readOnly": false,
+    "source": "PagePilot"
+  },
+  {
+    "name": "pagepilot_header_lines",
+    "description": "Locate stubborn horizontal lines in Word headers/footers, including empty paragraphs with inherited borders. Use context.document.path. Scan count sections (1..32) from start. Per story type (1 primary/odd, 2 first, 3 even), inspect borders[].target, linked section..through, fields and possible drawing/table sources. Check warnings/truncated and nextStart. Pass this revision and only requested removable targets to pagepilot_remove_header_lines.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "area": {
+          "default": "header",
+          "enum": [
+            "header",
+            "footer"
+          ],
+          "type": "string"
+        },
+        "start": {
+          "default": 1,
+          "type": "integer"
+        },
+        "count": {
+          "default": 12,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "type": "object"
+    },
+    "readOnly": true,
+    "source": "PagePilot"
+  },
+  {
+    "name": "pagepilot_remove_header_lines",
+    "description": "Remove only specified paragraph borders. Copy 1..32 exact borders[].target objects and revision from pagepilot_header_lines for this area. A linked target affects its entire section..through group. Never expand a narrower user request or unlink sections. Preserves text, page numbers, styles, tables and shapes. Verify with pagepilot_header_lines. Does not save.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "area": {
+          "enum": [
+            "header",
+            "footer"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "properties": {
+              "section": {
+                "type": "integer"
+              },
+              "through": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "integer"
+              },
+              "paragraph": {
+                "type": "integer"
+              },
+              "edge": {
+                "enum": [
+                  "bottom",
+                  "top"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "section",
+              "through",
+              "type",
+              "paragraph",
+              "edge"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "document",
+        "area",
+        "expected_revision",
+        "targets"
+      ],
+      "type": "object"
+    },
+    "readOnly": false,
+    "source": "PagePilot"
+  },
+  {
     "name": "pagepilot_apply_hierarchy",
     "description": "Apply Word outline levels and optionally a native multilevel numbered list. Mutates document. Each heading: {paragraph:1-based index,level:1..9}. Existing literal numbers are NOT removed; inspect before adding numbering.",
     "inputSchema": {
@@ -4199,7 +4365,7 @@
   },
   {
     "name": "pagepilot_objects",
-    "description": "document MUST be the exact document.path from pagepilot_context (full path, not document.name). Read schema FIRST for exact properties, operations and version limits. Enumerate live objects with expiring handles. kind: schema, stories, range, section, header, footer, table, cell, row, column, border, field, bookmark, control, footnote, endnote, toc, inline, shape, chart, ole, equation, paragraph, style. scope: area main/header/footer/story/shape/page; section, type (header 1 primary/2 first/3 even), chain, index, table, cell (1-based); start/end are absolute offsets within that story. count<=200. Cells enumerate physical cells safely in merged tables. Re-inspect after every edit. No OLE activation.",
+    "description": "document MUST be the exact document.path from pagepilot_context (full path, not document.name). Read schema FIRST for exact properties, operations and version limits. Enumerate live objects with expiring handles. kind: schema, stories, range, section, header, footer, table, cell, row, column, border, field, bookmark, control, footnote, endnote, toc, inline, shape, chart, ole, equation, paragraph, style. scope: area main/header/footer/story/shape/page; section, type (header 1 primary/2 first/3 even), chain, index, table, cell (1-based); start/end are absolute offsets within that story. count<=200. For merged tables use cell (physical cells with innerStart/innerEnd excluding the cell mark). Paragraphs include borderTop/borderBottom. Re-inspect after every edit. No OLE activation.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4234,7 +4400,7 @@
   },
   {
     "name": "pagepilot_object_edit",
-    "description": "document MUST be the exact document.path from pagepilot_context. Edit an inspected live object. Read pagepilot_objects(kind=schema) first. set uses sparse exact Word property paths; text uses parameters.text. Other operations: delete, update, unlink, build_up, linearize, equation_text(text), split_cell(rows,columns), merge_cell(other_handle), tab_add(position,alignment,leader), tab_clear, dropdown_add(text,value), dropdown_delete/select(index), convert_inline/float, replace_image(path; inline or floating picture), series_set(index,name,values,categories), series_delete(index), row_add/column_add(before=1-based insertion index or omit to append; table handle), autofit(behavior 0 fixed/1 content/2 window; table), columns_set(count 1..12; section). row/column/border enumerate using scope.table, optional scope.cell for cell borders. Rejects stale handles before writing. Backup and undo; check returned status (completed/not_applied/recovery_required), not merely transport success.",
+    "description": "document MUST be the exact document.path from pagepilot_context. Edit an inspected live object. Read pagepilot_objects(kind=schema) first. set uses sparse exact Word property paths; text requires parameters.text and a range avoiding fields and inline objects. Other operations: delete, update, unlink, build_up, linearize, equation_text(text), split_cell(rows,columns), merge_cell(other_handle), tab_add(position,alignment,leader), tab_clear, dropdown_add(text,value), dropdown_delete/select(index), convert_inline/float, replace_image(path; inline or floating picture), series_set(index,name,values,categories), series_delete(index), row_add/column_add(before=1-based insertion index or omit to append; table handle), autofit(behavior 0 fixed/1 content/2 window; table), columns_set(count 1..12; section). row/column/border enumerate using scope.table, optional scope.cell for cell borders. Rejects stale handles before writing. Backup and undo; check returned status (completed/not_applied/recovery_required), not merely transport success.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4270,7 +4436,7 @@
   },
   {
     "name": "pagepilot_object_create",
-    "description": "Create in an explicit story range (scope syntax from pagepilot_objects). Supply start=end to insert. kind/parameters: field(text=code), bookmark(name), control(type 0 rich/1 plain/2 picture/3 combo/4 dropdown/5 building block/6 date/7 group/8 checkbox/9 repeating Word2013+; title,tag,text), footnote/endnote(text), toc(upper,lower), equation(text=linear formula), textbox/shape(type,left,top,width,height,text in points), picture(path), table(rows,columns; nested allowed), section_break(type 2 next/3 continuous/4 even/5 odd), page_break, style(name,type 1 paragraph/2 character/3 table/4 list). Inspect result and use returned status; backup applies.",
+    "description": "Create in an explicit story range (scope syntax from pagepilot_objects). Supply explicit start=end to insert. Never replace an entire story by omission. kind/parameters: field(text=code), bookmark(name), control(type 0 rich/1 plain/2 picture/3 combo/4 dropdown/5 building block/6 date/7 group/8 checkbox/9 repeating Word2013+; title,tag,text), footnote/endnote(text), toc(upper,lower), equation(text=linear formula), textbox/shape(type,left,top,width,height,text in points), picture(path), table(rows,columns; nested allowed), section_break(type 2 next/3 continuous/4 even/5 odd), page_break, style(name,type 1 paragraph/2 character/3 table/4 list). Inspect result and use returned status; backup applies.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

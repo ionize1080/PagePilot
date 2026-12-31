@@ -17,7 +17,7 @@ def call(name,**args):
     report.append(dict(tool=name,arguments=args,result=payload));print('PASS',name,args.get('operation',''),flush=True)
     return payload
 try:
-    caps=call('pagepilot_capabilities');assert len(caps['tools'])==134
+    caps=call('pagepilot_capabilities');assert len(caps['tools'])==138
     before=call('pagepilot_inspect_objects',document=document)
     for op,collection in [('add_footnote','Footnotes'),('add_endnote','Endnotes')]:
         count=getattr(doc,collection).Count

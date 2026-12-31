@@ -86,7 +86,7 @@ window.pagepilotTaskPanel = host => {
     agent_tasks:'执行子任务',agent_batch:'批量处理',agent_publish:'组装文稿',agent_tools:'选择工具', workspace_read:'读取片段', workspace_list:'列出资料',workspace_find:'查找文件',
     workspace_excel_info:'检查 Excel', workspace_excel_read:'读取工作表', workspace_excel_edit:'计算底稿',
     workspace_view:'查看图片或页面',pagepilot_view:'查看 Word 画面',workspace_read_batch:'分批读取',workspace_outline:'查看资料结构',workspace_search:'查找原文',workspace_grep:'全文检索',
-    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象',compaction:'上下文压缩','micro-prune':'预裁剪旧读取' };
+    pagepilot_capabilities:'检查 Word 能力',pagepilot_context:'核对正文',pagepilot_objects:'检查文档对象',pagepilot_object_edit:'修改文档对象',pagepilot_object_create:'创建文档对象',pagepilot_replace_batch:'批量修正正文',pagepilot_selection:'读取选区',pagepilot_header_lines:'检查页眉页脚横线',pagepilot_remove_header_lines:'移除段落边框',compaction:'上下文压缩','micro-prune':'预裁剪旧读取' };
   const status = { read:'已研读', partial:'待续读', blocked:'需处理', unread:'未研读', sampled:'已读区域' };
   const surface=window.pagepilotInterface(host,labels);
   const traceChips=$('pp-trace-chips');
@@ -352,7 +352,7 @@ window.pagepilotTaskPanel = host => {
     if(s?.packed?.calls)$('agent-compact').textContent+=' · 合并 '+s.packed.calls+' 次，逐项核验 '+s.packed.verified+' 份';
     const retrying=live&&event?.outcome==='retry'?'正在重试'+(event.type==='busy'?'被占用的文件':event.type==='throttle'?'受限的请求':'中断的操作')+'…':'';
     const blocked=s?.jobs?.filter(j=>j.status==='blocked')||[];
-    $('agent-warning').textContent=s?.pending?'写入结果尚未确认，不能自动重放。':s?.pauseReason||retrying||
+    $('agent-warning').textContent=s?.pauseReason||(s?.pending?'写入结果尚未确认，不能自动重放。':'')||retrying||
       (blocked.length?blocked.length+' 个子任务需复核。'+(blocked[0].error||'').slice(0,100):'');
     $('agent-resume').hidden=$('agent-clear').hidden=!s||live||!!s.short;
     $('agent-pause').hidden=!live;

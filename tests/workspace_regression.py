@@ -157,6 +157,13 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(result['chars'], 512); self.assertTrue(result['results'][1]['skipped'])
         mixed=files.read_batch(self.wid,[{'file_id':self.fid('invalid.pdf')},{'file_id':self.fid('report.docx')}])
         self.assertIn('error',mixed['results'][0]);self.assertIn('Research heading',str(mixed['results'][1]))
+        self.assertEqual(mixed['incomplete_requests'][0],1)
+        (self.source/'ledger.txt').write_text('id\n1\n2\n3\n4\n5',encoding='utf8')
+        item=dict(file_id=self.fid('ledger.txt'))
+        result=files.read_batch(self.wid,[item,dict(item,count=3)])
+        self.assertIn('5',result['results'][0]['units'][-1]['text'])
+        self.assertEqual(result['incomplete_requests'],[2])
+        self.assertEqual(result['results'][1]['next']['start'],4)
     def test_09_size_limit(self):
         file = self.source / 'large.txt'
         with file.open('wb') as f: f.truncate(101 * 1024 * 1024)

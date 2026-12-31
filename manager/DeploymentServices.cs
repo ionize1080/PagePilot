@@ -85,11 +85,25 @@ namespace PagePilot.Deployment {
   static bool Loaded(Process process){
    try{var receipt=json.Deserialize<HostReceipt>(File.ReadAllText(HostHealth.ReceiptPath(RuntimePaths.Current.LogDirectory,process.Id)));return HostHealth.Matches(receipt,process.Id,process.StartTime.ToUniversalTime().Ticks,Dll)&&receipt.UserSid==WindowsIdentity.GetCurrent().User.Value;}catch{return false;}
   }
+  static string CheckAssistant(){
+   // Never execute the selected directory's runtime with administrator rights.
+   if(Elevated)return "当前为提升权限，仅核验 Word 加载。请用普通权限运行管理器验证助手。";
+   var start=new ProcessStartInfo(Path.Combine(root,"Python","python.exe"),
+    "-I -B -c \"from fastmcp import FastMCP; from dotenv import load_dotenv; import win32pipe, pythoncom, PIL.Image, lxml.etree\""){
+    WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};
+   using(var proc=Process.Start(start)){
+    if(!proc.WaitForExit(20000)){try{proc.Kill();}catch{}throw new IOException("助手组件验证超时，请检查 Python 目录的读取权限。");}
+    if(proc.ExitCode!=0)throw new IOException("助手组件导入失败。请核对完整解压及当前账户对 Python 和依赖目录的读取与执行权限。");
+   }
+   Event("assistant.verified","imports=ok elevated=false");
+   return "助手组件已通过普通权限加载验证。";
+  }
   static async Task<string> VerifyWord(){
    ReadyConfig();CheckOtherScope(WordView());if(!IsRegistered(WordView()))throw new Exception("请先启用此版本，再启动验证。");
-   if(WordProcesses().Length>0){if(WordProcesses().Any(Loaded))return "已验证：当前版本已连接 Word，且功能区已加载。\r\n\r\n"+Status(false);throw new Exception("检测到尚未验证的 Word 进程。请先保存并关闭 Word，再重新启动验证。");}
+   string assistant=await Task.Run(()=>{ValidatePackage(true);return CheckAssistant();});
+   if(WordProcesses().Length>0){if(WordProcesses().Any(Loaded))return assistant+"\r\n已验证：当前版本已连接 Word，且功能区已加载。\r\n\r\n"+Status(false);throw new Exception("检测到尚未验证的 Word 进程。请先保存并关闭 Word，再重新启动验证。");}
    Event("verify.begin");using(var launched=Process.Start(new ProcessStartInfo(DetectWord(),"/w"){UseShellExecute=true})){
-    for(int i=0;i<150;i++){await Task.Delay(200);if(WordProcesses().Any(Loaded)){Event("verify.completed","connection and ribbon acknowledged");return "已验证：PagePilot 已连接，功能区已加载。\r\n\r\n"+Status(false);}}
+    for(int i=0;i<150;i++){await Task.Delay(200);if(WordProcesses().Any(Loaded)){Event("verify.completed","connection and ribbon acknowledged");return assistant+"\r\n已验证：PagePilot 已连接，功能区已加载。\r\n\r\n"+Status(false);}}
    }
    Event("verify.timeout","30 seconds; Word left open for inspection","error");throw new Exception("30 秒内没有收到完整加载回执。Word 保持打开，请检查首次启动提示或禁用项目，再导出诊断包。");
   }

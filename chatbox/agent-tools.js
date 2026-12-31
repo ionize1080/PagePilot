@@ -27,8 +27,8 @@ const pagepilotAgentTools = (() => {
     'workspace_search','workspace_grep','workspace_view','workspace_excel_read','workspace_excel_info']);
   const core = ['workspace_list','workspace_find','workspace_grep','pagepilot_capabilities','pagepilot_context','workspace_read',
     'workspace_read_batch','workspace_search','workspace_view','pagepilot_view','workspace_outline','workspace_excel_info',
-    'workspace_excel_read','pagepilot_objects','pagepilot_object_edit','workspace_excel_edit','workspace_analyze',
-    'pagepilot_read_embedded','pagepilot_set_navigation','word_live_insert_paragraphs','word_live_get_text'];
+    'workspace_excel_read','pagepilot_objects','pagepilot_replace_batch','pagepilot_object_edit','workspace_excel_edit','workspace_analyze',
+    'pagepilot_selection','pagepilot_header_lines','pagepilot_remove_header_lines','pagepilot_read_embedded','pagepilot_set_navigation','word_live_insert_paragraphs','word_live_get_text'];
   function condense(value, name) {
     if (name !== 'pagepilot_capabilities' || !Array.isArray(value?.tools)) return value;
     const groups = [];
@@ -124,6 +124,23 @@ const pagepilotAgentTools = (() => {
       const check=payload(await invoke('pagepilot_context',{start:1,count:1,max_chars:128,expected_revision:rev}));
       if(check?.document?.revision!==rev)throw Error('Word 快照已变化，不能接续旧游标。');
     };
+    // Refresh only a small page after a proven pre-dispatch rejection. No
+    // write is retried here. A new model step has to inspect and submit it.
+    run.refreshWord=async()=>{
+      const review=state.wordReview;
+      if(!review||review.at!==state.steps-1||!tools[word+'pagepilot_context']?.execute)return;
+      try{
+        const page=result('pagepilot_context',await invoke('pagepilot_context',{start:review.first,count:3,max_chars:1200}));
+        if(!state.wordReview){
+          run.wordReadAt=undefined;
+          run.recovery.note('word.context','changed','refreshed');
+          return page.document;
+        }
+      }catch(error){
+        signal.throwIfAborted();
+        run.recovery.note('word.context',pagepilotRecovery.classify(error),'recheck');
+      }
+    };
     function result(name, raw, args={}) {
       const value0=payload(raw);
       if(name.startsWith('workspace_')){
@@ -143,7 +160,7 @@ const pagepilotAgentTools = (() => {
               // starting at the first unit, against the same source revision.
               const first=item.units[0],expected=source.textNext||{start:1,offset:0};
               if(!source.fullText&&first.unit===expected.start&&(first.offset||0)===(expected.offset||0)&&
-                 !item.units.some(u=>u.visual)){
+                 !item.units.some(u=>u.visual||u.sampleOnly)){
                 source.textNext=item.next;
                 source.fullText=item.next===null&&item.units.at(-1).complete===true;
               }
@@ -206,6 +223,12 @@ const pagepilotAgentTools = (() => {
       if (name === 'pagepilot_context'&&value?.document) {
         run.inspected = true;
         const d=value.document;
+        if(state.wordReview&&state.steps>state.wordReview.at&&d.path===run.doc?.path&&d.revision&&d.paragraphs?.length){
+          delete state.wordReview;
+          // Calls already queued alongside a model-requested read cannot
+          // have seen that read. Automatic refresh is between SDK steps.
+          run.wordReadAt=state.steps;
+        }
         state.wordCursor={revision:d.revision,total:d.totalParagraphs,first:d.paragraphs?.[0]?.index,
           last:d.paragraphs?.at(-1)?.index,more:d.truncated,nextStart:d.nextStart,nextOffset:d.nextOffset||0};
       }
@@ -215,7 +238,15 @@ const pagepilotAgentTools = (() => {
           const src=item?.file_id&&state.sources.find(f=>f.id===item.file_id);
           return src?{...item,file_id:src.ref}:item;
         };
-        if(Array.isArray(value.results))value={...value,results:value.results.map(project)};
+        if(Array.isArray(value.results)){
+          value={...value,results:value.results.map(project)};
+          if(name==='workspace_read_batch'){
+            const unfinished=value.results.filter(r=>r?.next||r?.error||r?.skipped)
+              .map(r=>({file_id:r.file_id,...(r.next||{blocked:!!r.error,skipped:!!r.skipped})}));
+            if(unfinished.length)value={partial_read:unfinished,
+              guidance:'Partial evidence. For complete-file tasks follow every remaining cursor before calculating or claiming coverage. Mark unreadable sources as gaps.',...value};
+          }
+        }
         value=project(value);
       }
       return condense(value, name);
@@ -327,6 +358,11 @@ const pagepilotAgentTools = (() => {
       if(run.decisionBarrier?.())throw Error('请先核对本步的选择结果再修改。');
       if(run.waiting())throw Error('收到新要求，尚未执行此次修改。请先更新计划。');
       if (state.pending) throw Error('上一次写入结果不明。先检查目标文件，再明确开始新任务，不能自动重放。');
+      if(key.startsWith(word)){
+        if(run.deniedWord)throw Error('用户未批准本轮 Word 写入，不能换工具重复请求。');
+        if(state.wordReview||run.wordReadAt===state.steps)
+          throw Error('文档版本已变化，本次未写入。先用 pagepilot_context 重新读取，再核对目标。');
+      }
       if (run.resumed && key.startsWith(word) && !run.inspected)
         throw Error('恢复后必须先重新读取 pagepilot_context 并核对已写入内容。');
       const signature = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint([key,args])))),
@@ -353,6 +389,16 @@ const pagepilotAgentTools = (() => {
       try {
         const response = await tools[key].execute(args, options);
         value = result(name, response);
+        if(key.startsWith(word)){
+          if(typeof value?.result==='string'){
+            try{value=JSON.parse(value.result);}catch{}
+          }
+          if(value?.status==='recovery_required'||value?.error&&!value?.rollbackVerified||value?.success===false)
+            throw Error('[PP_UNCONFIRMED] Word 未确认修改结果，请核对文档和备份。');
+          if(['pagepilot_replace_batch','pagepilot_remove_header_lines'].includes(name)&&
+             (value?.status!=='completed'||value.count!==(name==='pagepilot_replace_batch'?args.replacements:args.targets)?.length))
+            throw Error('[PP_UNCONFIRMED] Word 未返回完整的批量修改回执。');
+        }
         record.status = value?.status || (value?.saved === true ? 'saved' : 'returned; verify result');
         if (value?.file_id) Object.assign(record, { file_id: value.file_id, name: value.name || name, revision: value.revision });
         if(record.status==='saved'&&record.file_id?.startsWith('results:')){
@@ -369,6 +415,10 @@ const pagepilotAgentTools = (() => {
         }
         if(key.startsWith(word)){
           state.wordCursor=null;run.emptyRanges.clear();run.inspected=false;
+          if(name==='pagepilot_replace_batch'||name==='pagepilot_remove_header_lines')record.count=value.count;
+          if(name==='word_live_replace_text'&&value?.success===true&&value.replacements>0){
+            record.count=value.replacements;record.status='completed';
+          }
         }
         if(traceCtx)run.pipeline?.afterTool({...traceCtx,result:value});
       } catch (error) {
@@ -378,8 +428,21 @@ const pagepilotAgentTools = (() => {
         const message=String(error?.message||error);
         const phase=(name==='workspace_analyze'||name==='workspace_excel_edit')&&key===files+name?
           new RegExp("^(?:Error calling tool '"+name+"':\\s*)?\\[PP_(NO_COMMIT|UNCONFIRMED)\\]").exec(message)?.[1]:null;
-        if(!signal.aborted&&phase==='NO_COMMIT')record.status='error; not published';
-        else if(!signal.aborted&&!phase&&!['network','throttle','busy','io','space','unknown'].includes(pagepilotRecovery.classify(error))&&
+        const rejection=key===word+name&&pagepilotRecovery.wordRejection(error,name);
+        if(!signal.aborted&&rejection){
+          record.status=rejection==='DENIED'?'denied':'error; not applied';
+          record.reason=rejection;
+          state.wordCursor=null;run.inspected=false;run.emptyRanges.clear();
+          if(rejection==='DENIED')run.deniedWord=true;
+          else if(!['track_replace','search_and_replace'].includes(name)){
+            const failed=name==='pagepilot_replace_batch'&&Number(message.match(/@(\d+)$/)?.[1]);
+            if(failed)record.item=failed;
+            const start=args.replacements?.[(failed||1)-1]?.paragraph;
+            state.wordReview={at:state.steps,first:Number.isSafeInteger(start)&&start>0?start:1};
+          }
+        }
+        else if(!signal.aborted&&phase==='NO_COMMIT')record.status='error; not published';
+        else if(!key.startsWith(word)&&!signal.aborted&&!phase&&!['network','throttle','busy','io','space','unknown'].includes(pagepilotRecovery.classify(error))&&
             !/disconnect|断开|EIO|I\/O error|failed to write|结果不明|PP_UNCONFIRMED/i.test(message))
           record.status='error; verify before retry';
         throw error;
@@ -695,7 +758,19 @@ const pagepilotAgentTools = (() => {
       previous=set;
       return previous;
     }
-    return { choose,tighten,memory, settle: () => Promise.all([scheduler.settle(),jobs.settle()]) };
+    // A missing Word receipt stays durable. Offer a narrow read-only
+    // inventory for verification and independent work, including on hosts
+    // with third-party tools installed. Do not trust external annotations.
+    function readbackTools(){
+      const allowed=new Set(['agent_memory','agent_plan','agent_note',
+        word+'pagepilot_context',word+'pagepilot_objects',word+'pagepilot_header_lines',
+        word+'pagepilot_inspect_objects',word+'pagepilot_view']);
+      const filtered=Object.entries(choose()).filter(([key])=>allowed.has(key)||
+        key.startsWith(files)&&reads.has(label(key))&&key===files+label(key));
+      if(!filtered.some(([key])=>key.startsWith(word)||key.startsWith(files)))return null;
+      return Object.fromEntries(filtered);
+    }
+    return { choose,readbackTools,tighten,memory, settle: () => Promise.all([scheduler.settle(),jobs.settle()]) };
   }
   return { registry, label, condense, repair };
 })();

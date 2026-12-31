@@ -43,6 +43,9 @@ namespace PagePilot {
    var xml=System.Xml.Linq.XDocument.Parse((string)doc.WordOpenXML);string w="http://schemas.openxmlformats.org/wordprocessingml/2006/main",w14="http://schemas.microsoft.com/office/word/2010/wordml";
    foreach(var e in xml.Descendants().Where(x=>x.Name.NamespaceName==w&&new[]{"rsids","proofErr","proofState"}.Contains(x.Name.LocalName)).ToList())e.Remove();
    foreach(var attr in xml.Descendants().Attributes().Where(x=>(x.Name.NamespaceName==w&&x.Name.LocalName.StartsWith("rsid"))||(x.Name.NamespaceName==w14&&(x.Name.LocalName=="paraId"||x.Name.LocalName=="textId"))).ToList())attr.Remove();
+   // Word generates a fresh w14:anchorId on the VML fallback for an
+   // unchanged line. Keep the drawing anchor, coordinates and all styling.
+   foreach(var attr in xml.Descendants().Where(x=>x.Name.NamespaceName=="urn:schemas-microsoft-com:vml").Attributes(XName.Get("anchorId",w14)).ToList())attr.Remove();
    // Word regenerates this transient OLE export identifier on each snapshot.
    // Relationship targets and the embedded payload remain in the fingerprint.
    foreach(var attr in xml.Descendants().Where(x=>x.Name.NamespaceName=="urn:schemas-microsoft-com:office:office"&&x.Name.LocalName=="OLEObject").Attributes("ObjectID").ToList())attr.Remove();
@@ -67,7 +70,7 @@ namespace PagePilot {
    if(startPos<first||endPos<startPos||endPos>last)throw new Exception("范围超出目标文本区域");range.SetRange(startPos,endPos);return range;
   }
   static void CheckIndex(int n,int count){if(n<1||n>count)throw new Exception("索引超出范围 1.."+count);}
-  internal static object Schema(int major,int compatibility=15){return new{minimumWord=14,propertySets=properties,scope=new{areas=new[]{"main","header","footer","story","shape","page"},coordinates="Word character offsets within selected story; section/type/chain/index are 1-based; header type: 1 primary, 2 first page, 3 even pages"},modern=new{commentThreads=major>=15,repeatingSectionControl=major>=15&&compatibility>=15,checkboxControl=major>=14&&compatibility>=14,controlColorAndAppearance=major>=15},operations=new[]{"set","text","delete","update","unlink","linearize","build_up","equation_text","split_cell","merge_cell","tab_add","tab_clear","dropdown_add","dropdown_delete","dropdown_select","convert_inline","convert_float","replace_image","series_set","series_delete","row_add","column_add","autofit","columns_set"},createKinds=new[]{"field","bookmark","control","footnote","endnote","toc","equation","textbox","shape","picture","table","section_break","page_break","style"},limitations=new[]{"No OLE activation, embedded application automation or arbitrary COM execution.","Object handles expire after any document change; inspect again.","Page ranges depend on current pagination; page setup belongs to sections.","Property support is probed on each object; missing interfaces are reported.","Ranges ending in table-cell markers cannot be replaced wholesale; select an inner range."}};}
+  internal static object Schema(int major,int compatibility=15){return new{minimumWord=14,propertySets=properties,scope=new{areas=new[]{"main","header","footer","story","shape","page"},coordinates="Word character offsets within selected story; section/type/chain/index are 1-based; header type: 1 primary, 2 first page, 3 even pages"},modern=new{commentThreads=major>=15,repeatingSectionControl=major>=15&&compatibility>=15,checkboxControl=major>=14&&compatibility>=14,controlColorAndAppearance=major>=15&&compatibility>=15},operations=new[]{"set","text","delete","update","unlink","linearize","build_up","equation_text","split_cell","merge_cell","tab_add","tab_clear","dropdown_add","dropdown_delete","dropdown_select","convert_inline","convert_float","replace_image","series_set","series_delete","row_add","column_add","autofit","columns_set"},createKinds=new[]{"field","bookmark","control","footnote","endnote","toc","equation","textbox","shape","picture","table","section_break","page_break","style"},limitations=new[]{"No OLE activation, embedded application automation or arbitrary COM execution.","Object handles expire after any document change; inspect again.","Page ranges depend on current pagination; page setup belongs to sections.","Property support is probed on each object; missing interfaces are reported.","Ranges ending in table-cell markers cannot be replaced wholesale; select an inner range."}};}
   static IEnumerable<object> Items(dynamic doc,string kind,Dictionary<string,object>s){
    if(kind=="section"){foreach(dynamic x in doc.Sections)yield return x;yield break;}
    if(kind=="style"){foreach(dynamic x in doc.Styles)yield return x;yield break;}
@@ -107,7 +110,9 @@ namespace PagePilot {
    string kind=S(a,"kind","range");if(kind=="schema")return Schema((int)double.Parse((string)doc.Application.Version,CultureInfo.InvariantCulture),(int)doc.CompatibilityMode);
    if(kind=="stories"){var stories=new List<object>();foreach(dynamic root in doc.StoryRanges){dynamic r=root;int chain=0;while(r!=null){stories.Add(new{area="story",type=(int)r.StoryType,chain=++chain,start=(int)r.Start,end=(int)r.End});r=r.NextStoryRange;}}return new{stories};}
    if(!properties.ContainsKey(kind))throw new Exception("未知对象类型");int start=I(a,"start",1),count=I(a,"count",50);if(start<1||count<1||count>200)throw new Exception("start>=1，count=1..200");
-   if(tickets.Count+count>256)tickets.Clear();string hash=Hash(doc);var issued=new List<Ticket>();var rows=new List<object>();int index=0;bool more=false;
+   // Assign tickets only after a successful enumeration. A partial COM
+   // read must not evict usable handles or require two full OPC exports.
+   var issued=new Dictionary<string,Ticket>();var rows=new List<object>();int index=0;bool more=false;
    foreach(dynamic obj in Items(doc,kind,D(a,"scope"))){index++;if(index<start)continue;if(rows.Count>=count){more=true;break;}
     var values=new Dictionary<string,object>();var unavailable=new List<string>();
     bool absent=(kind=="header"||kind=="footer")&&!(bool)obj.Exists;
@@ -115,30 +120,88 @@ namespace PagePilot {
     foreach(string prop in new[]{"Name","ID","Type","Range.Start","Range.End","Range.StoryType","Range.Text","Code.Text","Result.Text","TextFrame.TextRange.Text","OLEFormat.ProgID","LinkFormat.SourceFullName","RowIndex","ColumnIndex","NestingLevel"})try{if(absent)continue;object v=Get(obj,prop);if(v is string str&&str.Length>4000)v=str.Substring(0,4000);if(v is string||v is IConvertible)values[prop]=v;}catch{}
     if(kind=="range"){string content=(string)obj.Text??"";values["text"]=content.Length>16000?content.Substring(0,16000):content;values["textTruncated"]=content.Length>16000;values["start"]=(int)obj.Start;values["end"]=(int)obj.End;}
     if(kind=="chart"){var series=new List<object>();try{int n=(int)obj.SeriesCollection().Count;for(int i=1;i<=n;i++){dynamic ss=obj.SeriesCollection(i);series.Add(new{index=i,name=(string)ss.Name,values=(object)ss.Values,categories=(object)ss.XValues});}values["series"]=series;}catch{unavailable.Add("series");}}
-    string id=Guid.NewGuid().ToString("N");var issuedTicket=new Ticket{Doc=doc,Value=obj,Kind=kind,Hash=hash};tickets[id]=issuedTicket;issued.Add(issuedTicket);
+    if(kind=="cell"){
+     try{
+      dynamic content=obj.Range.Duplicate;
+      content.End=(int)content.End-1;
+      values["innerStart"]=(int)content.Start;values["innerEnd"]=(int)content.End;
+      values["hasNestedTables"]=(int)obj.Range.Tables.Count>1;
+     }catch{unavailable.Add("innerRange");}
+    }
+    if(kind=="paragraph"){
+     try{
+      values["style"]=(string)obj.Style.NameLocal;
+      values["inTable"]=(bool)obj.Range.Information[12];
+      values["borderTop"]=(int)obj.Borders[-1].LineStyle;
+      values["borderBottom"]=(int)obj.Borders[-3].LineStyle;
+     }catch{unavailable.Add("paragraphLayout");}
+    }
+    string id=Guid.NewGuid().ToString("N");issued[id]=new Ticket{Doc=doc,Value=obj,Kind=kind};
     rows.Add(new{index,handle=id,properties=values,unavailableProperties=unavailable});
    }
-   hash=Hash(doc);string referenceHash=ReferenceHash(doc);foreach(var issuedTicket in issued){issuedTicket.Hash=hash;issuedTicket.ReferenceHash=referenceHash;}
+   if(issued.Count>0){
+    string hash=Hash(doc),referenceHash=ReferenceHash(doc);
+    if(tickets.Count+issued.Count>256)tickets.Clear();
+    foreach(var pair in issued){pair.Value.Hash=hash;pair.Value.ReferenceHash=referenceHash;tickets[pair.Key]=pair.Value;}
+   }
    return new{kind,objects=rows,nextStart=more?(int?)(start+rows.Count):null,requiresFreshInspectionAfterEdit=true};
   }
   static object ConvertValue(object original,object value){if(value==null)throw new Exception("属性不能为 null");if(original is string){if(!(value is string)||((string)value).Length>100000)throw new Exception("无效文本属性");return value;}if(original is bool){if(!(value is bool))throw new Exception("需要布尔值");return value;}double n=Convert.ToDouble(value,CultureInfo.InvariantCulture);if(double.IsNaN(n)||double.IsInfinity(n))throw new Exception("需要有限数值");return Convert.ChangeType(value,original.GetType(),CultureInfo.InvariantCulture);}
-  static object Mutate(dynamic doc,string operation,Action action){
-   string backup=NativeTools.Backup(doc),before=Hash(doc);bool recording=false;
-   try{doc.Application.UndoRecord.StartCustomRecord("PagePilot "+operation);recording=true;action();doc.Application.UndoRecord.EndCustomRecord();recording=false;tickets.Clear();return new{status="completed",operation,backup};}
-   catch(Exception ex){if(recording)try{doc.Application.UndoRecord.EndCustomRecord();}catch{}bool rollback=false;try{if(Hash(doc)==before)rollback=true;else{doc.Undo(1);rollback=Hash(doc)==before;}}catch{}tickets.Clear();return new{status=rollback?"not_applied":"recovery_required",operation,error=ex.GetBaseException().Message,backup,rollbackVerified=rollback};}
+  internal static object Mutate(dynamic doc,string operation,Action action,string approvedHash=null,int count=0){
+   string before=Hash(doc);
+   if(approvedHash!=null&&before!=approvedHash)return new{status="not_applied",code="CHANGED"};
+   if((bool)doc.Application.UndoRecord.IsRecordingCustomRecord)return new{status="not_applied",code="UNDO_BUSY"};
+   string backup=NativeTools.Backup(doc);bool recording=false,started=false;
+   try{
+    doc.Application.UndoRecord.StartCustomRecord("PagePilot "+operation);recording=started=true;
+    action();
+    doc.Application.UndoRecord.EndCustomRecord();recording=false;tickets.Clear();
+    if(count>0)return new{status="completed",operation,backup,count,saved=(bool)doc.Saved};
+    return new{status="completed",operation,backup};
+   }catch(Exception ex){
+    if(recording)try{doc.Application.UndoRecord.EndCustomRecord();recording=false;}catch{}
+    bool rollback=false;
+    try{
+     if(Hash(doc)==before)rollback=true;
+     else if(started&&!recording){doc.Undo(1);rollback=Hash(doc)==before;}
+    }catch{}
+    tickets.Clear();
+    return new{status=rollback?"not_applied":"recovery_required",operation,error=ex.GetBaseException().Message,backup,rollbackVerified=rollback};
+   }
   }
-  internal static object Edit(dynamic doc,Dictionary<string,object>a){
+  // Validation constructs an action but never calls it. Only these preflight
+  // failures can be classified as not applied without a verified rollback.
+  internal static object CheckedChange(Connect host,dynamic doc,Dictionary<string,object>a,bool edit,bool preview){
+   string hash=null;
+   if(!preview){
+    if(!a.TryGetValue("snapshot",out var data)||!(data is Dictionary<string,object> snapshot)||
+       !host.MatchesWindow(snapshot)||!snapshot.TryGetValue("hash",out var digest)||!(digest is string))
+     return new{status="not_applied",code="CHANGED"};
+    hash=(string)digest;
+   }
+   try{
+    return edit?Edit(doc,a,preview,hash):Create(doc,a,preview,hash);
+   }catch(Exception ex)when(preview){
+    var message=ex.GetBaseException().Message;
+    string code=message.Contains("句柄失效")?"STALE_HANDLE":message.Contains("只读或受保护")?"PROTECTED":"OBJECT_INVALID";
+    return new{status="not_applied",code};
+   }
+  }
+  internal static object Edit(dynamic doc,Dictionary<string,object>a,bool preview=false,string approvedHash=null){
    if((bool)doc.ReadOnly||(int)doc.ProtectionType!=-1)throw new Exception("文档只读或受保护，无法编辑。");
    string handle=S(a,"handle"),op=S(a,"operation","set");if(!tickets.TryGetValue(handle,out var ticket))throw new Exception("对象句柄失效：已过期，请重新枚举。");if(!object.Equals(ticket.Doc,(object)doc))throw new Exception("对象句柄失效：目标文档已切换。");if(ticket.Hash!=Hash(doc))throw new Exception("对象句柄失效：文档内容或格式已变化，请重新枚举。");
    dynamic obj=ticket.Value;string kind=ticket.Kind;var p=D(a,"parameters");Action action;
    if(op=="set"){
     var patch=D(a,"properties");if(patch.Count==0)throw new Exception("缺少属性");var validated=new Dictionary<string,object>();int major=(int)double.Parse((string)doc.Application.Version,CultureInfo.InvariantCulture);
-    foreach(var entry in patch){if(!properties[kind].Contains(entry.Key))throw new Exception("不允许修改属性 "+entry.Key);if(kind=="control"&&major<15&&(entry.Key=="Color"||entry.Key=="Appearance"))throw new Exception("此属性需要 Word 2013+");if(kind=="style"&&(entry.Key=="BaseStyle"||entry.Key=="NextParagraphStyle")){string name=entry.Value as string;if(string.IsNullOrWhiteSpace(name))throw new Exception("需要已有样式名称");object existing=doc.Styles[name];validated[entry.Key]=name;}else validated[entry.Key]=ConvertValue(Get(obj,entry.Key),entry.Value);}
+    foreach(var entry in patch){if(!properties[kind].Contains(entry.Key))throw new Exception("不允许修改属性 "+entry.Key);if(kind=="control"&&(major<15||(int)doc.CompatibilityMode<15)&&(entry.Key=="Color"||entry.Key=="Appearance"))throw new Exception("此属性需要 Word 2013+");if(kind=="style"&&(entry.Key=="BaseStyle"||entry.Key=="NextParagraphStyle")){string name=entry.Value as string;if(string.IsNullOrWhiteSpace(name))throw new Exception("需要已有样式名称");object existing=doc.Styles[name];validated[entry.Key]=name;}else validated[entry.Key]=ConvertValue(Get(obj,entry.Key),entry.Value);}
     action=()=>{foreach(var entry in validated)Set(obj,entry.Key,entry.Value);};
    }else if(op=="text"){
-    string text=S(p,"text");dynamic r=kind=="range"?obj:kind=="shape"?obj.TextFrame.TextRange:obj.Range;
+    if(!p.TryGetValue("text",out var textValue)||!(textValue is string text))throw new Exception("请明确提供 parameters.text。");
+    dynamic r=kind=="range"?obj:kind=="shape"?obj.TextFrame.TextRange:obj.Range;
     if(!new[]{"range","shape","cell","control","footnote","endnote","bookmark","header","footer"}.Contains(kind))throw new Exception("此对象不支持文本替换");
     r=r.Duplicate;if(kind=="cell")r.End=(int)r.End-1;
+    if((int)r.Start!=(int)r.End&&((int)r.Fields.Count>0||(int)r.InlineShapes.Count>0))
+     throw new Exception("范围包含域或内嵌对象，请缩小到普通文本。");
     if(((string)r.Text??"").Contains('\a')||text.Contains('\a'))throw new Exception("不能整体覆盖含单元格边界的范围");action=()=>r.Text=text;
    }else if(op=="delete"){
     if(!new[]{"table","row","column","field","bookmark","control","footnote","endnote","toc","inline","shape","equation","style"}.Contains(kind))throw new Exception("此对象不支持删除");
@@ -170,11 +233,16 @@ namespace PagePilot {
    else if(op=="autofit"&&kind=="table"){int behavior=I(p,"behavior",0);if(behavior<0||behavior>2)throw new Exception("behavior: 0 fixed, 1 content, 2 window");action=()=>obj.AutoFitBehavior(behavior);}
    else if(op=="columns_set"&&kind=="section"){int count=I(p,"count",1);if(count<1||count>12)throw new Exception("栏数必须为 1..12");action=()=>obj.PageSetup.TextColumns.SetCount(count);}
    else throw new Exception("此类型不支持操作 "+op);
-   return Mutate(doc,op,action);
+   if(preview)return new{status="ready"};
+   return Mutate(doc,op,action,approvedHash);
   }
-  internal static object Create(dynamic doc,Dictionary<string,object>a){
+  internal static object Create(dynamic doc,Dictionary<string,object>a,bool preview=false,string approvedHash=null){
    if((bool)doc.ReadOnly||(int)doc.ProtectionType!=-1)throw new Exception("文档只读或受保护，无法编辑。");
    string kind=S(a,"kind");var p=D(a,"parameters");dynamic range=Range(doc,D(a,"scope"));Action action;string text=S(p,"text");
+   var scope=D(a,"scope");
+   if((int)range.Start!=(int)range.End&&(!scope.ContainsKey("start")||!scope.ContainsKey("end"))&&
+      new[]{"field","picture","table","control","equation","toc"}.Contains(kind))
+    throw new Exception("请明确给出 start 和 end，插入对象时二者应相等。");
    switch(kind){
     case "field":if(string.IsNullOrWhiteSpace(text))throw new Exception("缺少域代码");action=()=>range.Fields.Add(range,-1,text,true);break;
     case "bookmark":string name=S(p,"name");if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^[A-Za-z_][A-Za-z0-9_]{0,39}$")||(bool)doc.Bookmarks.Exists(name))throw new Exception("书签名无效或已存在");action=()=>doc.Bookmarks.Add(name,range);break;
@@ -191,7 +259,8 @@ namespace PagePilot {
     case "style":string styleName=S(p,"name");int styleType=I(p,"type",1);if(styleName.Length<1||styleName.Length>253||styleType<1||styleType>4)throw new Exception("样式参数无效");foreach(dynamic st in doc.Styles)if((string)st.NameLocal==styleName)throw new Exception("样式已存在");action=()=>doc.Styles.Add(styleName,styleType);break;
     default:throw new Exception("不支持创建类型 "+kind);
    }
-   return Mutate(doc,"create_"+kind,action);
+   if(preview)return new{status="ready"};
+   return Mutate(doc,"create_"+kind,action,approvedHash);
   }
   static float Number(Dictionary<string,object>p,string key,float fallback,float min,float max){float v=p.ContainsKey(key)?Convert.ToSingle(p[key]):fallback;if(float.IsNaN(v)||float.IsInfinity(v)||v<min||v>max)throw new Exception("无效参数 "+key);return v;}
  }

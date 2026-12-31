@@ -13,7 +13,7 @@ assert(/^https:\/\/(token-plan\.maas\.qianwenaiapi\.com|token-plan\.cn-beijing\.
 assert(typeof cfg.apiKey==='string'&&cfg.apiKey.length>12&&!/\s/.test(cfg.apiKey));
 let requests=0;
 function setup({app,session,profile}){
-  const files=process.argv.includes('--hard')?require('./agent-challenges.cjs').files(profile):['账本.txt','冲销.txt','说明.txt'].map((f,i)=>{
+  const files=process.argv.includes('--video')?require('./video-live.cjs').files(profile):process.argv.includes('--hard')?require('./agent-challenges.cjs').files(profile):['账本.txt','冲销.txt','说明.txt'].map((f,i)=>{
     const file=path.join(profile,f);
     fs.writeFileSync(file,[
       '复核编号 ZF-268，批准收入第1项 4830 元，第2项 790 元，未批准收入 3354 元。',

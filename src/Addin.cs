@@ -125,9 +125,9 @@ namespace PagePilot {
     var b=new StringBuilder();int ch;while((ch=reader.Read())!=-1&&ch!='\n'){if(b.Length>=8*1024*1024)throw new Exception("Request too large");b.Append((char)ch);}
     var req=Json().Deserialize<Dictionary<string,object>>(b.ToString());
     if(!req.TryGetValue("token",out var token)||!FixedEquals(Convert.ToString(token),Token))throw new Exception("Unauthorized");
-    object result=null;Exception fault=null;string action=Convert.ToString(req["action"]);var watch=Stopwatch.StartNew();string logLevel=new[]{"ping","identity","binding","metric"}.Contains(action)?"debug":"info";RuntimeLog.Write("host","request.begin",action,logLevel);
+    object result=null;Exception fault=null;string action=Convert.ToString(req["action"]);var watch=Stopwatch.StartNew();string logLevel=new[]{"ping","identity","binding","metric"}.Contains(action)?"debug":"info";if(action!="ping")RuntimeLog.Write("host","request.begin",action,logLevel);
     Dispatcher.Invoke(new Action(()=>{try{result=Handle(req);}catch(Exception e){fault=e;}}));
-    RuntimeLog.Write("host",fault==null?"request.completed":"request.failed",action+" ms="+watch.ElapsedMilliseconds+(fault==null?"":" type="+fault.GetType().FullName+" stack="+fault.StackTrace),fault==null?logLevel:"error");
+    if(action!="ping"||fault!=null||watch.ElapsedMilliseconds>=1000)RuntimeLog.Write("host",fault==null?"request.completed":"request.failed",action+" ms="+watch.ElapsedMilliseconds+(fault==null?"":" type="+fault.GetType().FullName+" stack="+fault.StackTrace),fault==null?logLevel:"error");
     writer.WriteLine(Json().Serialize(fault==null?new{result,error=(string)null}:new{result=(object)null,error=fault.Message}));
    }
   }catch(Exception e){Log("Bridge: "+e.GetType().Name);}}}
@@ -171,7 +171,7 @@ namespace PagePilot {
     if(req.ContainsKey("navigationAppearance")){var style=Json().Deserialize<NavigationAppearance>(Json().Serialize(req["navigationAppearance"]));style.Validate();NavigationStyle=style;NavigationStyleVersion++;}
      Directory.CreateDirectory(Data);File.WriteAllText(Path.Combine(Data,"heading-rules.txt"),rules);Theme=theme;NavigationGap=gap;SetAiMode(mode);ribbon?.Invalidate();return new{saved=true};
    }
-   if(action=="capabilities")return new{wordVersion=(string)App.Version,majorVersion=(int)double.Parse((string)App.Version,System.Globalization.CultureInfo.InvariantCulture),documentOpen=App.Documents.Count>0,compatibilityMode=App.Documents.Count>0?(int)App.ActiveDocument.CompatibilityMode:0,officeBitness=Environment.Is64BitProcess?64:32,protectedDocument=App.Documents.Count>0?(int)App.ActiveDocument.ProtectionType!=-1:false};
+   if(action=="capabilities")return new{wordVersion=(string)App.Version,majorVersion=(int)double.Parse((string)App.Version,System.Globalization.CultureInfo.InvariantCulture),documentOpen=App.Documents.Count>0,compatibilityMode=App.Documents.Count>0?(int)App.ActiveDocument.CompatibilityMode:0,officeBitness=Environment.Is64BitProcess?64:32,tracking=App.Documents.Count>0&&(bool)App.ActiveDocument.TrackRevisions,readOnly=App.Documents.Count>0&&(bool)App.ActiveDocument.ReadOnly,protectedDocument=App.Documents.Count>0?(int)App.ActiveDocument.ProtectionType!=-1:false};
    if(action=="checkpoint"){
     if(App.Documents.Count==0 || Convert.ToString(req["document"])!=(string)App.ActiveDocument.FullName)throw new Exception("活动文档已变化。");
     NativeTools.Backup(App.ActiveDocument);return new{saved=true};
@@ -192,7 +192,7 @@ namespace PagePilot {
    if(App.Documents.Count==0)return new{document=(object)null};
    dynamic d=App.ActiveDocument;if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
    string hash=ObjectTools.Hash(d);
-   return new{document=new{path=(string)d.FullName,id=fingerprintId,hash,window=WordWindows.Handle(App.ActiveWindow).ToInt64(),selection=new{start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
+   return new{document=new{path=(string)d.FullName,id=fingerprintId,hash,tracking=(bool)d.TrackRevisions,window=WordWindows.Handle(App.ActiveWindow).ToInt64(),selection=new{story=(int)App.Selection.StoryType,start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
   }
   internal object Context(int start=1,int count=10000)=>ReadContext(start,count,0,int.MaxValue,"");
   internal object ReadContext(int start,int count,int offset,int maxChars,string expectedRevision){
@@ -200,13 +200,8 @@ namespace PagePilot {
    dynamic d=App.ActiveDocument;var paragraphs=new List<object>();
    if(start<1||count<1||count>10000||offset<0||maxChars<128||(maxChars>60000&&maxChars!=int.MaxValue))
      throw new Exception("start 从 1 开始，count 为 1–10000，offset 从 0 开始，max_chars 为 128–60000。");
-   if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
    dynamic contents=d.Paragraphs;int total=(int)contents.Count;
-   // A text cursor uses the current live document identity and main story.
-   // Object handles still require the separate full structure fingerprint.
-   string revision;
-   using(var sha=SHA256.Create())revision=BitConverter.ToString(sha.ComputeHash(Encoding.Unicode.GetBytes(
-      fingerprintId+"\n"+total+"\n"+(string)d.Content.Text))).Replace("-","").Substring(0,24);
+   string revision=TextRevision(d,total);
    if(!string.IsNullOrEmpty(expectedRevision)&&!string.Equals(expectedRevision,revision,StringComparison.Ordinal))
      throw new Exception("Word 正文版本已变化。请重新读取第一页并核对已完成内容，不能接续旧游标。");
    if(start>total+1||(start>total&&offset!=0))throw new Exception("段落游标超出正文范围。");
@@ -224,7 +219,37 @@ namespace PagePilot {
      if(next<text.Length){offset=next;break;}
      i++;offset=0;
    }
-   return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,revision,paragraphs,selection=new{start=(int)App.Selection.Start,end=(int)App.Selection.End},totalParagraphs=total,nextStart=i,nextOffset=offset,truncated=i<=total}};
+   return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,revision,paragraphs,selection=new{story=(int)App.Selection.StoryType,start=(int)App.Selection.Start,end=(int)App.Selection.End},totalParagraphs=total,nextStart=i,nextOffset=offset,truncated=i<=total}};
+  }
+  // Text cursors and exact replacements use the same live-document version.
+  // Object edits and approval also check the full structure fingerprint.
+  internal string TextRevision(dynamic d,int total){
+   if(!object.Equals(fingerprintDocument,(object)d)){fingerprintDocument=(object)d;fingerprintId=Guid.NewGuid().ToString("N");}
+   using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.Unicode.GetBytes(
+      fingerprintId+"\n"+total+"\n"+(string)d.Content.Text))).Replace("-","").Substring(0,24);
+  }
+  internal bool MatchesWindow(Dictionary<string,object> snapshot){
+   return snapshot.TryGetValue("id",out object id)&&Equals(id,fingerprintId)&&
+     snapshot.TryGetValue("window",out object window)&&Convert.ToInt64(window)==WordWindows.Handle(App.ActiveWindow).ToInt64();
+  }
+  internal object ReadSelection(int maxChars){
+   // Selection.Text may expose the following character at a caret.
+   // Block/column and drawing selections can cover unrelated text.
+   dynamic selection=App.ActiveWindow.Selection;
+   int type=(int)selection.Type,story=(int)selection.StoryType;
+   int start=(int)selection.Start,end=(int)selection.End;
+   if(maxChars<1||maxChars>16000)throw new ArgumentOutOfRangeException("max_chars");
+   bool collapsed=type==1||start==end;
+   string text="";
+   if(type==2&&!collapsed){
+    dynamic r=selection.Range.Duplicate;
+    r.TextRetrievalMode.IncludeHiddenText=false;r.TextRetrievalMode.IncludeFieldCodes=false;
+    text=(string)r.Text??"";
+   }
+   int n=Math.Min(text.Length,maxChars);
+   if(n>0&&char.IsHighSurrogate(text[n-1]))n--;
+   return new{type,story,start,end,collapsed,ordinaryText=type==2&&!collapsed,
+    text=text.Substring(0,n),truncated=n<text.Length,visibleLength=text.Length};
   }
   internal object Identity(){
    if(App.Documents.Count==0)return new{document=(object)null};
@@ -237,8 +262,31 @@ namespace PagePilot {
    var bar=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=(int)(56*dpi),Padding=new Padding((int)(8*dpi)),FlowDirection=FlowDirection.RightToLeft};
    var yes=new Button{Text="启用自动批准",DialogResult=DialogResult.Yes,Width=(int)(140*dpi),Height=(int)(32*dpi)};var no=new Button{Text="保持手动",DialogResult=DialogResult.No,Width=(int)(110*dpi),Height=(int)(32*dpi)};bar.Controls.Add(yes);bar.Controls.Add(no);form.Controls.Add(bar);form.AcceptButton=no;form.CancelButton=no;form.Shown+=(s,e)=>{Native.SetForegroundWindow(form.Handle);no.Focus();};return form.ShowDialog(new Win32Owner(WordWindows.Handle(App.ActiveWindow)))==DialogResult.Yes;
   }}
+  private static string ApprovalText(string name,string args){
+   if(name=="pagepilot_remove_header_lines"){
+    var request=Json().Deserialize<Dictionary<string,object>>(args);
+    var changes=(System.Collections.ArrayList)request["targets"];
+    var area=Equals(request["area"],"footer")?"页脚":"页眉";
+    var text=new StringBuilder().AppendLine("移除"+area+"段落边框 · "+changes.Count+" 处").AppendLine((string)request["document"]).AppendLine();
+    foreach(Dictionary<string,object> item in changes){
+     string sections=Equals(item["section"],item["through"])?"第 "+item["section"]+" 节":"第 "+item["section"]+"–"+item["through"]+" 节（已链接）";
+     string variant=new[]{"","常规 / 奇数页","首页","偶数页"}[(int)item["type"]];
+     text.AppendLine(sections+"    "+variant+"    第 "+item["paragraph"]+" 段    "+(Equals(item["edge"],"bottom")?"下边框":"上边框"));
+    }
+    return text.ToString();
+   }
+   if(name=="pagepilot_replace_batch"){
+    var request=Json().Deserialize<Dictionary<string,object>>(args);
+    var changes=(System.Collections.ArrayList)request["replacements"];
+    var text=new StringBuilder().AppendLine("替换正文 · "+changes.Count+" 处").AppendLine((string)request["document"]).AppendLine();
+    foreach(Dictionary<string,object> item in changes)
+      text.AppendLine("第 "+item["paragraph"]+" 段    "+Json().Serialize(item["old"])+"  →  "+Json().Serialize(item["new"]));
+    return text.ToString();
+   }
+   return name+Environment.NewLine+args;
+  }
   internal bool Approval(string name,string args){float dpi=WordWindows.Dpi(WordWindows.Handle(App.ActiveWindow));using(var form=new Form{Text="PagePilot · 批准文档操作",Width=(int)(640*dpi),Height=(int)(480*dpi),Font=new System.Drawing.Font("Microsoft YaHei UI",9),StartPosition=FormStartPosition.CenterParent}){
-   var details=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Text=name+Environment.NewLine+args,BorderStyle=BorderStyle.None};var body=new Panel{Dock=DockStyle.Fill,Padding=new Padding((int)(16*dpi))};body.Controls.Add(details);form.Controls.Add(body);
+   var details=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Text=ApprovalText(name,args),BorderStyle=BorderStyle.None};var body=new Panel{Dock=DockStyle.Fill,Padding=new Padding((int)(16*dpi))};body.Controls.Add(details);form.Controls.Add(body);
    var bar=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=(int)(46*dpi),FlowDirection=FlowDirection.RightToLeft};
    var yes=new Button{Text="批准此次操作",Width=(int)(140*dpi),Height=(int)(32*dpi),DialogResult=DialogResult.OK};var no=new Button{Text="拒绝",Width=(int)(90*dpi),Height=(int)(32*dpi),DialogResult=DialogResult.Cancel};bar.Controls.Add(yes);bar.Controls.Add(no);form.Controls.Add(bar);form.CancelButton=no;form.Shown+=(s,e)=>{Native.SetForegroundWindow(form.Handle);details.SelectionStart=0;details.SelectionLength=0;no.Focus();};
    return form.ShowDialog(new Win32Owner(WordWindows.Handle(App.ActiveWindow)))==DialogResult.OK;

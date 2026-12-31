@@ -86,12 +86,11 @@ def formula(expression, columns):
 def load_table(path, sheet, header_row):
     import openpyxl
     source_formulas = []
-    ext = path.suffix.lower()
+    ext = files.office_type(path)
     if ext in {'.xlsx', '.xlsm'}:
         with files.checked_zip(path):
             pass
-        book = openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)
-        try:
+        with files.workbook(path) as book:
             if sheet and sheet not in book.sheetnames:
                 raise ValueError('工作表不存在。')
             ws = book[sheet] if sheet else book.worksheets[0]
@@ -116,8 +115,6 @@ def load_table(path, sheet, header_row):
                         source_formulas.append([coordinate, value, scalar(grid.cell(coordinate))])
             rows = [[scalar(grid.cell(f'{get_column_letter(c + 1)}{r + 1}')) for c in range(len(row))] for r, row in enumerate(rows)]
             rows = rows[header_row - 1:]
-        finally:
-            book.close()
     elif ext in {'.csv', '.tsv'}:
         with path.open(encoding='utf-8-sig', newline='') as f:
             allrows = csv.reader(f, delimiter='\t' if ext == '.tsv' else ',')
@@ -164,7 +161,7 @@ def analyze(workspace_id, file_id='', sheet='', header_row=1, columns=None, rows
         with path.open('rb') as f:
             digest = hashlib.file_digest(f, 'sha256').hexdigest()
         source = dict(name=path.name, file_id=file_id, sheet=selected_sheet, header_row=header_row, revision=stamp, sha256=digest, recalculatedFormulas=len(source_formulas),
-                      values='cached legacy XLS values; not recalculated' if path.suffix.lower() == '.xls' else 'literal values and supported same-sheet formulas recalculated; stale caches ignored')
+                      values='cached legacy XLS values; not recalculated' if files.office_type(path) == '.xls' else 'literal values and supported same-sheet formulas recalculated; stale caches ignored')
     if not isinstance(columns, list) or not 1 <= len(columns) <= 200 or not all(isinstance(c, str) and 0 < len(c) <= 100 for c in columns) or len(set(columns)) != len(columns):
         raise ValueError('表头须为 1–200 个不重复的非空列名。')
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ROWS or len(rows) * len(columns) > MAX_CELLS:

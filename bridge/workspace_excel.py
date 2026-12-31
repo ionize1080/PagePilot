@@ -205,17 +205,15 @@ def safe_value(value):
 def read(workspace_id, file_id, sheet='', cell_range='', max_rows=50, max_columns=20, expected_revision=None):
     import openpyxl
     path, stamp = files.validated(workspace_id, file_id, expected_revision)
-    if path.suffix.lower() not in {'.xlsx', '.xlsm', '.xltx', '.xltm'}:
+    if files.office_type(path) not in {'.xlsx', '.xlsm'}:
         raise ValueError('请使用 XLSX/XLSM，或先用 workspace_analyze 保存为 XLSX 底稿。')
     if type(max_rows) is not int or not 1 <= max_rows <= 100 or type(max_columns) is not int or not 1 <= max_columns <= 50:
         raise ValueError('读取预览限制为 100 行、50 列。')
     with files.checked_zip(path):
         pass
     with __import__('contextlib').ExitStack() as stack:
-        book = openpyxl.load_workbook(path, read_only=False, data_only=False, keep_links=False)
-        stack.callback(book.close)
-        cached = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
-        stack.callback(cached.close)
+        book = stack.enter_context(files.workbook(path,read_only=False))
+        cached = stack.enter_context(files.workbook(path,data_only=True))
         sheets = [dict(name=ws.title, rows=ws.max_row, columns=ws.max_column, tables=list(ws.tables),
                        pivots=[dict(name=p.name, range=p.location.ref, cache_source=p.cache.cacheSource.worksheetSource.ref if p.cache and p.cache.cacheSource.worksheetSource else None) for p in ws._pivots], charts=len(ws._charts)) for ws in book]
         result = dict(file_id=file_id, name=path.name, revision=stamp, sheets=sheets)
@@ -410,7 +408,7 @@ def import_range(workspace_id, book, item):
     if not fid:
         raise ValueError('每条 import_range 都需要独立的 file_id、source_sheet、source_range 和 target_sheet。')
     path, stamp = files.validated(workspace_id, fid, item.get('expected_revision'))
-    if path.suffix.lower() not in {'.xlsx', '.xlsm', '.xltx', '.xltm'}:
+    if files.office_type(path) not in {'.xlsx', '.xlsm'}:
         raise ValueError('import_range 接受 XLSX/XLSM 或相应模板。')
     c1, r1, c2, r2 = bounds(item['source_range'])
     name = item['source_sheet']
@@ -418,8 +416,7 @@ def import_range(workspace_id, book, item):
     with files.checked_zip(path), ExitStack() as stack:
         sources = []
         for cached in (False, True):
-            source = openpyxl.load_workbook(path, read_only=True, data_only=cached, keep_links=False)
-            stack.callback(source.close)
+            source = stack.enter_context(files.workbook(path,data_only=cached))
             if name not in source.sheetnames:
                 raise ValueError('来源工作表不存在：' + name)
             sheet = source[name]

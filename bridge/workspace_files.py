@@ -17,7 +17,7 @@ import sys
 import zipfile
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TEXT = {'.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.yaml', '.yml', '.xml', '.log', '.tex',
@@ -42,11 +42,13 @@ IMAGES = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff',
           '.jfif', '.avif', '.heic', '.heif', '.jpe', '.jp2', '.j2k', '.ico', '.ppm', '.pgm', '.pbm', '.tga', '.apng'}
 from workspace_archives import TYPES as ARCHIVES
 import native_accel
+import workspace_video
+import office_containers
 ALIASES = {'.pps': '.ppt', '.pot': '.ppt', '.ppsx': '.pptx', '.ppsm': '.pptm', '.potx': '.pptx', '.potm': '.pptm',
            '.dot': '.doc', '.dotx': '.docx', '.dotm': '.docm', '.xlt': '.xls', '.xltx': '.xlsx', '.xltm': '.xlsm',
-           '.ott': '.odt', '.ots': '.ods', '.otp': '.odp'}
+           '.ott': '.odt', '.ots': '.ods', '.otp': '.odp', '.odg': '.odt', '.otg': '.odt', '.odm': '.odt', '.odi': '.odt', '.oth': '.odt'}
 OFFICE = {'.doc', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm', '.xls', '.ppt', '.xlsb'}
-SUPPORTED = TEXT_LIKE | STRUCTURED_MEDIA | IMAGES | OFFICE | ARCHIVES | set(ALIASES) | {'.pdf', '.html', '.htm', '.rtf', '.odt', '.ods', '.odp', '.epub'}
+SUPPORTED = set(office_containers.WPS) | office_containers.XML_DOCS | {'.msg'} | set(workspace_video.FORMATS) | TEXT_LIKE | STRUCTURED_MEDIA | IMAGES | OFFICE | ARCHIVES | set(ALIASES) | {'.pdf', '.html', '.htm', '.rtf', '.odt', '.ods', '.odp', '.epub'}
 IGNORED = {'.git', '.svn', 'node_modules', '__pycache__', '.env', '$RECYCLE.BIN', 'System Volume Information', 'target'}
 MAX_CHARS = 16000
 IGNORED_FOLDED = {n.casefold() for n in IGNORED}
@@ -55,6 +57,8 @@ IGNORED_FOLDED = {n.casefold() for n in IGNORED}
 def is_text_like(path):
     p = path if isinstance(path, Path) else Path(path)
     ext = p.suffix.lower()
+    if ext in {'.ts','.mts'} and p.is_file() and workspace_video.container(p):
+        return False
     return ext in TEXT_LIKE or (not ext and p.name.lower() in NAMED_TEXT_FILES)
 
 
@@ -67,13 +71,15 @@ def is_supported_path(path):
 def file_category(path):
     p = path if isinstance(path, Path) else Path(path)
     ext = p.suffix.lower()
+    if ext in workspace_video.FORMATS:
+        return 'video'
     if ext in CODE:
         return 'code'
     if ext in CONFIG_DATA or ext in {'.json', '.yaml', '.yml', '.xml', '.jsonl', '.ndjson', '.ini'}:
         return 'config'
     if ext in {'.sqlite', '.sqlite3', '.db'}:
         return 'database'
-    if ext in {'.eml', '.mht', '.mhtml', '.ics', '.vcf'}:
+    if ext in {'.eml', '.mht', '.mhtml', '.ics', '.vcf', '.msg'}:
         return 'communication'
     if ext in {'.srt', '.vtt'}:
         return 'subtitle'
@@ -83,7 +89,7 @@ def file_category(path):
         return 'image'
     if ext in ARCHIVES:
         return 'archive'
-    if ext in OFFICE or ext in ALIASES or ext in {'.pdf', '.odt', '.ods', '.odp', '.epub', '.rtf'}:
+    if ext in OFFICE or ext in ALIASES or ext in office_containers.WPS or ext in office_containers.XML_DOCS or ext in {'.pdf', '.odt', '.ods', '.odp', '.epub', '.rtf'}:
         return 'document'
     if is_text_like(p):
         return 'text'
@@ -193,7 +199,7 @@ def metadata(path, source, relative='', max_bytes=None):
     return dict(id=file_id(source, relative), name=folder_name if source.get('generated') and not relative else path.name, kind='folder' if directory else 'file', generated=source.get('generated', False),
                 extension=ext, category='folder' if directory else file_category(path), size=size, supported=directory or is_supported_path(path), archive=not directory and ext in ARCHIVES,
                 overLimit=size > max_bytes,
-                vision=ext in IMAGES or ext == '.pdf', revision=_stamp(st), order=source.get('order', 0))
+                vision=ext in IMAGES or ext in workspace_video.FORMATS or ext == '.pdf', revision=_stamp(st), order=source.get('order', 0))
 
 
 def list_files(workspace_id, directory_id='', cursor=0, limit=40, _scan_budget=None):
@@ -433,9 +439,32 @@ def _detect_text_encoding(path):
     return 'utf-8-sig'
 
 
+def office_type(path):
+    suffix=office_containers.office_type(path,checked_zip)
+    return ALIASES.get(suffix,suffix)
+
+
+@contextmanager
+def workbook(path, *, read_only=True, data_only=False):
+    import openpyxl
+    # Opening a stream allows a validated .et/.ett ZIP without renaming it.
+    with path.open('rb') as fp, closing(openpyxl.load_workbook(fp, read_only=read_only,
+            data_only=data_only, keep_links=False)) as book:
+        yield book
+
+
 def units(path):
     """Yield semantic units. Never evaluates formulas, macros, HTML or links."""
-    ext = ALIASES.get(path.suffix.lower(), path.suffix.lower())
+    ext = office_type(path)
+    if ext in office_containers.XML_DOCS:
+        yield from office_containers.xml_units(path,checked_zip,xml)
+        return
+    if ext=='.msg':
+        yield from office_containers.message_units(path)
+        return
+    if workspace_video.container(path):
+        yield from workspace_video.units(path)
+        return
     if ext in ARCHIVES:
         raise ValueError('先用 workspace_list 将压缩包的文件 ID 作为 directory_id 列出成员，再读取成员。')
     if is_text_like(path):
@@ -528,16 +557,15 @@ def units(path):
     if ext in {'.xlsx', '.xlsm'}:
         with checked_zip(path):
             pass
-        import openpyxl
-        book = openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)
-        cached = None
-        try:
+        with ExitStack() as stack:
+            book = stack.enter_context(workbook(path))
+            cached = None
             for sheet in book:
                 cached_iter = None
                 for ordinal, row in enumerate(sheet.iter_rows(), 1):
                     has_formula = any(c.data_type == 'f' for c in row if c.value is not None)
                     if has_formula and cached is None:
-                        cached = openpyxl.load_workbook(path, read_only=True, data_only=True, keep_links=False)
+                        cached = stack.enter_context(workbook(path,data_only=True))
                     if cached is not None and cached_iter is None:
                         cached_iter = iter(cached[sheet.title].iter_rows(min_row=ordinal))
                     values = next(cached_iter, None) if cached_iter is not None else None
@@ -550,10 +578,6 @@ def units(path):
                     ]
                     if nonempty:
                         yield f'sheet {sheet.title} row {ordinal}', '\t'.join(nonempty)
-        finally:
-            book.close()
-            if cached is not None:
-                cached.close()
         return
     if ext == '.xls':
         import xlrd
@@ -718,6 +742,8 @@ def read_file(workspace_id, file_id, start=1, count=3, max_chars=6000, offset=0,
             part = text[begin:begin + max_chars - used]
             end = begin + len(part)
             result.append(dict(unit=index, location=label, offset=begin, text=part, complete=end == len(text)))
+            if label=='video metadata':
+                result[-1]['sampleOnly']=True
             if path.suffix.lower() in IMAGES or (path.suffix.lower() == '.pdf' and text.startswith('[No extractable text.')):
                 result[-1]['visual'] = True
             used += len(part)
@@ -774,7 +800,7 @@ def search_file(workspace_id, file_id, query, start=1, scan_units=200, limit=10,
 
 
 def assets(path):
-    if ALIASES.get(path.suffix.lower(), path.suffix.lower()) not in {'.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm'}:
+    if office_type(path) not in {'.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm'}:
         return []
     with checked_zip(path) as z:
         return [dict(index=i + 1, part=name, kind='image') for i, name in enumerate(sorted(n for n in z.namelist() if '/media/' in n and Path(n).suffix.lower() in IMAGES))]
@@ -786,7 +812,7 @@ def sheet_outline(path, start, count):
     with checked_zip(path):
         pass
     result = []
-    with closing(openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)) as book:
+    with workbook(path) as book:
         sheets = book.worksheets
         for i, sheet in enumerate(sheets[start-1:start-1+count], start):
             # A producer may omit worksheet dimensions. Do not turn missing
@@ -806,7 +832,13 @@ def outline_file(workspace_id, file_id, start=1, count=40, expected_revision=Non
     path, stamp = validated(workspace_id, file_id, expected_revision)
     entries, following = [], None
     ext = path.suffix.lower()
-    if ext in ('.xlsx', '.xlsm', '.xltx', '.xltm'):
+    if workspace_video.container(path):
+        info=workspace_video.probe(path)
+        validated(workspace_id,file_id,stamp)
+        return dict(file_id=file_id,name=path.name,revision=stamp,video=info,images=[],image_count=0,next_start=None,
+                    entries=[dict(unit=1,location='video metadata',preview=workspace_video.summary(info))] if start==1 else [],
+                    note='Read captions first. Request a single timestamped overview only if helpful.')
+    if office_type(path) in ('.xlsx', '.xlsm'):
         entries, sheet_count = sheet_outline(path,start,count)
         images = assets(path)
         validated(workspace_id, file_id, stamp)
@@ -906,6 +938,9 @@ def read_batch(workspace_id, requests, max_chars=18000):
             continue
         args = dict(request)
         try:
+            # Three tiny lines are often only a header and two records.
+            # Keep explicit segment sizes and both character budgets strict.
+            args.setdefault('count', 16)
             args['max_chars'] = min(remaining, MAX_CHARS, args.get('max_chars', 4000))
             result = read_file(workspace_id, **args)
             remaining -= result['chars']
@@ -913,7 +948,8 @@ def read_batch(workspace_id, requests, max_chars=18000):
         except Exception as exc:
             message = failure_message(exc, workspace_id=workspace_id, file_id=request.get('file_id'))
             results.append(dict(file_id=request.get('file_id'), error=message))
-    return dict(results=results, chars=max_chars - remaining, budget=max_chars)
+    pending = [i for i, r in enumerate(results, 1) if r.get('next') or r.get('skipped') or r.get('error')]
+    return dict(incomplete_requests=pending, results=results, chars=max_chars - remaining, budget=max_chars)
 
 
 def region_bounds(region):
@@ -943,7 +979,8 @@ def vision_image(original, region=None):
                 mimeType='image/jpeg', data=base64.b64encode(output.getvalue()).decode())
 
 
-def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None, region=None):
+def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None, region=None,
+              at_seconds=None, start_seconds=None, end_seconds=None):
     if type(page) is not int or page < 1:
         raise ValueError('页码从 1 开始。')
     left,top,right,bottom = region_bounds(region)
@@ -955,7 +992,13 @@ def view_file(workspace_id, file_id, page=1, asset=0, expected_revision=None, re
     Image.MAX_IMAGE_PIXELS = 40_000_000
     if type(asset) is not int or asset < 0:
         raise ValueError('图片编号无效。')
-    if asset:
+    if workspace_video.container(path):
+        if page!=1 or asset:
+            raise ValueError('视频请使用秒数定位，不使用页码或附件编号。')
+        result=workspace_video.view(path,region,at_seconds,start_seconds,end_seconds,vision_image)
+    elif any(t is not None for t in (at_seconds,start_seconds,end_seconds)):
+        raise ValueError('时间参数仅用于视频。')
+    elif asset:
         embedded = assets(path)
         if asset > len(embedded):
             raise ValueError('图片编号超出范围，请先读取结构。')

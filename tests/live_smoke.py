@@ -8,7 +8,7 @@ c=Client(root,current_session())
 try:
     tools=c.request("tools/list",{})["tools"]
     print("Discovered tools:",len(tools),flush=True)
-    assert len(tools)==134
+    assert len(tools)==138
     context=c.call("pagepilot_context")
     assert not context.get("isError"),context
     print("Context:",str(context)[:500],flush=True)
@@ -21,7 +21,7 @@ try:
             result=c.call("word_live_insert_text",{"text":"DENIED_SENTINEL","position":"end"})
             assert result.get("isError"),result
         except RuntimeError as e:
-            assert "User denied" in str(e),str(e)
+            assert "WORD_DENIED" in str(e),str(e)
         print("Manual rejection enforced",flush=True)
 finally:
     c.close()

@@ -6,7 +6,7 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--root',default=str(Path(__file__).resolve().parents[1]/'dist'))
 args=parser.parse_args()
 root=Path(args.root).resolve()
-names=['PagePilot.dll','PagePilot.Manager.exe','Python','Browser','Chatbox','bridge','vendor']
+names=['PagePilot.dll','PagePilot.Manager.exe','Python','Browser','Chatbox','bridge','vendor','Media']
 if (root/'native/pagepilot-core.exe').is_file():
     names.append('native/pagepilot-core.exe')
 files=[]
