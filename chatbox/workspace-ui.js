@@ -3,6 +3,7 @@
   const api = window.pagepilotFiles;
   const session = () => window.pagepilotWorkspaceSession?.() || 'new';
   const icons = {
+    key:'<path d="M14 13a6 6 0 1 0-3-3l-8 8v3h4v-3h3z"/><circle cx="17" cy="7" r="1"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     plus: '<path d="M12 5v14M5 12h14"/>', close: '<path d="m6 6 12 12M18 6 6 18"/>',
     export: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
@@ -180,6 +181,23 @@
           }
           detail.append(name, meta); if (browsable) detail.onclick = e => { if(selectEntry(e))return;e.stopPropagation();this.stack.push(entry); this.selection.clear();this.refresh(); };
           row.append(mark, detail);
+          if (!issue && !entry.member && entry.kind==='file' && /\.pdf$/i.test(entry.name)) {
+            const key=document.createElement('button');
+            key.className='icon';key.innerHTML=icon('key');key.title='本机解锁或重新锁定 PDF';
+            key.setAttribute('aria-label',key.title+' '+entry.name);
+            key.onclick=e=>{
+              e.stopPropagation();
+              if(key.disabled)return;
+              key.disabled=true;
+              this.run(async()=>{
+                try{
+                  const r=await api.pdfAccess(selected,value.workspace_id,entry.id,entry.revision);
+                  if(selected===session())this.status(({open:'PDF 无需密码',unlocked:'已在本机解锁',locked:'已重新锁定',cancelled:''})[r.status]);
+                }finally{key.disabled=false;}
+              });
+            };
+            row.append(key);
+          }
           if(movable){const actions=document.createElement('span');actions.className='actions';for(const [action,label,glyph] of (entry.virtual?[['rename','重命名','edit'],['move','移动到','move'],['delete','删除虚拟文件夹','trash']]:[['move','整理到虚拟文件夹','move']])){const button=document.createElement('button');button.className='icon';button.title=label;button.setAttribute('aria-label',`${label} ${entry.name}`);button.innerHTML=icon(glyph);button.onclick=e=>{e.stopPropagation();if(action==='delete')this.run(async()=>{const r=await api.collection(selected,{operation:'delete',id:entry.id});if(!r.cancelled){this.selection.clear();await this.refresh();this.status('虚拟文件夹已移除，原文件保留');}});else this.organize(action,entry);};actions.append(button);}row.append(actions);}
           if (entry.generated && entry.kind === 'file') {
             const kind=entry.id.startsWith('documents:')?'文稿':'底稿';

@@ -2,7 +2,7 @@
 
 Word exposes 141 tools, including the 120 upstream tools. Workspaces expose 12 tools. See [workspaces and analysis](WORKSPACES.md), [object editing](OBJECT-EDITING.md), the [Word inventory](tool-inventory.json) and the [workspace inventory](workspace-tool-inventory.json).
 
-- `pagepilot_table_layout` formats a table with three rules, repeating headers, a diagonal, row splitting controls and a limited set of formulas. `pagepilot_text_layout` sets character indentation, separate East Asian and Latin fonts and a per-section first-page option.
+- `pagepilot_table_layout` formats a table with three rules, repeating headers, a diagonal, row splitting controls and a limited set of formulas. `pagepilot_text_layout` sets physical and character indents, paragraph and line spacing, grid snapping, separate East Asian and Latin fonts, letter spacing, font size, alignment, pagination and a per-section first-page option.
 - `pagepilot_export_pdf` exports to a unique local path. `pagepilot_object_create` accepts native charts, SmartArt, vector canvases and layered flowcharts. Only a new chart's internal data workbook can be populated.
 - The existing live paragraph insertion, table insertion and table formatting tools use host validation, Word readback and nonce-bound receipt recovery. A transport error never authorizes a second write.
 - `pagepilot_selection` reads the current normal selection in its own story, excluding hidden text and field codes. Carets and non-text selections return no text.

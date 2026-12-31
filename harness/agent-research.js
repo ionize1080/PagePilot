@@ -89,7 +89,13 @@ const pagepilotResearch = (() => {
       if (mode==='vision') {
         const outline = payload(await invoke('workspace_outline',{...common,start,count:1}));
         read = {...outline, units:outline.entries, next:outline.next_start?{start:outline.next_start,offset:0}:null};
-      } else read = prefetched ?? payload(await invoke('workspace_read', { ...common,start,offset,count:50,max_chars:maxChars }));
+      } else {
+        const direct=mode==='ocr'||mode==='ocr_local';
+        const embedded=direct&&!/\.(pdf|png|jpe?g|gif|tiff?|bmp|webp|heic|heif|avif|jfif|jpe|jp2|j2k|ico|ppm|pgm|pbm|tga|apng)$/i.test(source.name);
+        const ocr=mode==='verbatim'?'off':embedded?'images':'auto';
+        read = prefetched ?? payload(await invoke('workspace_read', { ...common,start,offset,count:50,max_chars:maxChars,
+          ...(ocr!=='auto'?{ocr}:{}) }));
+      }
       if (read?.revision !== source.revision || read.file_id !== source.id || !read.units?.length)
         throw Error('未读到该版本的有效内容，请重新列目录或检查空文件。');
       let next = read.next, units = read.units, image;
@@ -99,7 +105,7 @@ const pagepilotResearch = (() => {
         next = { start: units[scan].unit, offset: 0 };
         units = units.slice(0, scan);
       } else if (scan === 0) {
-        if (!hasVision || mode==='text') throw Error('本页需要视觉模型，尚未读取。');
+        if (!hasVision || ['text','verbatim','ocr_local','ocr'].includes(mode)) throw Error('本页需要视觉核对，尚未读取。');
         const unit = units[0];
         const page = unit.unit;
         signal.throwIfAborted();

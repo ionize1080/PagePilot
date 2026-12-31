@@ -20,3 +20,10 @@ Upstream downloads: https://github.com/chatboxai/chatbox/releases/tag/v1.20.3 , 
 
 * This software uses [FFmpeg 8.1.4](https://ffmpeg.org/) under the [GNU LGPL v2.1 or later](https://ffmpeg.org/legal.html). The separate ffmpeg.exe and ffprobe.exe programs are built from unmodified [upstream sources](https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz) without network, GPL or nonfree components. The license is included in Media/COPYING.LGPLv2.1. The [matching source package](https://github.com/ionize1080/PagePilot/releases/download/v0.6.1/PagePilot-0.6.1-source.zip) contains upstream-source/ffmpeg-8.1.4.tar.xz. Run bash scripts/Build-Media.sh in Ubuntu 22.04 x64 to rebuild or replace the tools. PagePilot calls them as independent command-line programs.
 * The media programs include [dav1d 1.6.0](https://download.videolan.org/pub/videolan/dav1d/1.6.0/) by VideoLAN and contributors for AV1 decoding. Preserve Media/COPYING.dav1d. Corresponding sources are included in upstream-source/dav1d-1.6.0.tar.xz in the same source package.
+
+
+## Portable OCR
+
+* [PaddleOCR PP-OCRv6](https://github.com/PaddlePaddle/PaddleOCR) detection (tiny) and recognition (small) models, exported to ONNX by [RapidAI/RapidOCR](https://modelscope.cn/models/RapidAI/RapidOCR) v3.10.0. Apache-2.0. See `bridge/ocr/PaddleOCR-LICENSE.txt` and `RapidOCR-LICENSE.txt`.
+* [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.24.4 CPU for Windows x64, MIT. The CPU DLL, license and third-party notices are extracted from the pinned wheel. No Python inference environment is required.
+* The Rust worker links `ort` 2.0.0-rc.12 and its dependencies. See `native/pagepilot-ocr/Cargo.lock` and the bundled `bridge/ocr/Rust-ThirdPartyNotices.txt`. Build inputs and SHA-256 pins are in `scripts/Prepare-OCR.py`.

@@ -6,7 +6,9 @@ Windows named pipe whose session credentials are inherited by this child.
 import asyncio
 import zipfile
 from contextvars import ContextVar
-from typing import TypedDict, Literal
+from typing import TypedDict, Literal, Annotated
+from pydantic import Field
+from fastmcp.tools import FunctionTool
 import json
 import os
 from pathlib import Path
@@ -280,12 +282,40 @@ def pagepilot_table_layout(document: str, table_index: int = 1, header_rows: int
     raise RuntimeError("Approved composition required")
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 def pagepilot_text_layout(document: str, start: int, end: int | None = None,
                           first_line_chars: float | None = None, east_asia: str | None = None,
-                          ascii: str | None = None, different_first_page: bool | None = None) -> dict:
-    """Word paragraph layout. Inclusive 1-based paragraph indices, end defaults to start. Up to 500 paragraphs outside tables. first_line_chars=2 for two Chinese characters, east_asia and ascii are independent font names. different_first_page changes the enclosing section only. Does not save."""
+                          ascii: str | None = None, different_first_page: bool | None = None,
+                          first_line: Annotated[str | None, Field(description="首行正，悬挂负。若同时指定左缩进，另传 left_indent。")] = None,
+                          left_indent: Annotated[str | None, Field(description="左缩进，例 1cm 或 2ch。即使有悬挂或首行缩进，也要独立传入用户指定的左缩进。")] = None,
+                          right_indent: Annotated[str | None, Field(description="右缩进，独立于左缩进和对齐。")] = None,
+                          space_before: Annotated[str | None, Field(description="段前。只在明确要求时设置，未提及请省略。")] = None,
+                          space_after: Annotated[str | None, Field(description="段后。段前不代表段后，未提及请省略，不能补零。")] = None,
+                          line_spacing: str | None = None,
+                          letter_spacing: Annotated[str | None, Field(description="字距。加宽写 1pt，紧缩写 -0.5pt，明确要求普通或正常时写 normal。")] = None,
+                          font_size_pt: float | None = None,
+                          alignment: Annotated[Literal["left","center","right","justify","distribute"] | None,
+                                               Field(description="仅当用户明确指定对齐方式时传入。左右缩进、悬挂、行距均不代表对齐，请省略此项。")] = None,
+                          snap_to_grid: bool | None = None, keep_with_next: bool | None = None,
+                          keep_together: bool | None = None, widow_control: bool | None = None,
+                          page_break_before: bool | None = None) -> dict:
+    """Set native Word formatting for 1..500 consecutive non-table paragraphs (1-based, inclusive, end defaults to start). Pass only requested changes. first_line_chars=2 or first_line="2ch" sets first-line offset. Hanging indent is a negative first_line. Independently set left_indent and right_indent for whole-paragraph offsets. Example: 左缩进2字符，悬挂1字符 → left_indent="2ch", first_line="-1ch". Units: ch, pt, cm, mm, in. Indentation never implies alignment. space_before/space_after: "0.5line", "6pt", "auto" or length. line_spacing: "1.25x", "exact 20pt", "at_least 12pt" or single/1.5x/double. snap_to_grid=false for grid-independent spacing. letter_spacing takes signed lengths or normal (reset to zero). alignment: left/center/right/justify/distribute. east_asia and ascii are font names. different_first_page applies to one section. Does not save."""
     raise RuntimeError("Approved composition required")
+
+
+def register_layout():
+    # Keep optional fields out of the model's call when unspecified. Showing
+    # null defaults here makes some providers generate empty values or false
+    # switches for unrelated formatting. Old clients may still omit via null.
+    tool=FunctionTool.from_function(pagepilot_text_layout,annotations=ToolAnnotations(readOnlyHint=False))
+    fields=tool.parameters["properties"]
+    for key,spec in fields.items():
+        options=spec.get("anyOf",[])
+        if len(options)==2 and options[-1]=={"type":"null"} and spec.get("default",1) is None:
+            fields[key]={**options[0],**{k:v for k,v in spec.items() if k not in ("anyOf","default")}}
+    mcp.add_tool(tool)
+
+
+register_layout()
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
@@ -555,6 +585,8 @@ class Approval(Middleware):
             if tool is None:
                 raise ValueError("Unknown tool")
             args = dict(context.message.arguments or {})
+            if name=="pagepilot_text_layout" and set(args)-set(tool.parameters.get("properties", {})):
+                raise ToolError("[PP_NO_COMMIT] WORD_INVALID Unsupported field. Omit unspecified options. For a hanging indent use a negative first_line, with left_indent specified separately.")
             # Several clients send null for omitted optional MCP arguments.
             # Drop only explicitly nullable defaults, never required arguments.
             if name == "word_live_add_table":
@@ -570,7 +602,7 @@ class Approval(Middleware):
                     args["autofit"] = "fixed"
             required = set(tool.parameters.get("required", ()))
             for key, schema in tool.parameters.get("properties", {}).items():
-                if key not in required and args.get(key, 1) is None and schema.get("default", 1) is None:
+                if key not in required and args.get(key, 1) is None and (name=="pagepilot_text_layout" or schema.get("default", 1) is None):
                     args.pop(key)
             context.message.arguments = args
             # Always authenticate the live host, including read-only file tools.

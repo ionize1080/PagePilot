@@ -18,6 +18,7 @@
     choose: (session, folder, parent = '') => invoke('choose', { session, folder, parent }),
     collection: (session, args) => invoke('collection', { session, ...args }),
     move: (session, ids, parent, before = '', after = '') => invoke('move', { session, ids, parent, before, after }),
+    pdfAccess: (session,workspace_id,id,revision) => invoke('pdfAccess',{session,workspace_id,id,revision}),
     remove: (session, id) => invoke('remove', { session, id }),
     export: (session, id) => invoke('export', { session, id }),
     delete: (session, id) => invoke('delete', { session, id }),

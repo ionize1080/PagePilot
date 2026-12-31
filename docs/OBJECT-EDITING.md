@@ -7,7 +7,7 @@ Word MCP 现有 141 个工具，含 120 个上游工具。先调用 `pagepilot_c
 - `word_live_insert_paragraphs` 支持一次插入 1 至 256 个段落，定位给出 `target_text` 或从 0 开始的 `target_paragraph_index`。空白文档使用索引 0。段落数组按原顺序插入。表格内部请改用单元格工具。
 - `word_live_add_table` 支持二维数据。用 `word_live_format_table` 设定粗体、底纹、对齐或列宽。表序号从 1 开始，-1 表示最后一个表。非规则网格可能禁止按整列指定宽度。按物理单元格的起始行列定位合并单元格。
 - `pagepilot_table_layout` 的参数包括 `table_index`、`three_line`、`header_rows`、`repeat_header`、`keep_rows` 和 `diagonal=[1,1]`。三线表会替换原网格边框。`formulas=[{"row":5,"col":2,"formula":"=AVERAGE(ABOVE)"}]` 在空单元格中插入 Word 公式域。支持 SUM、AVERAGE、MIN、MAX、COUNT，范围可用 ABOVE、LEFT 或 A1:B3 一类的区域。应单独校验运算结果。
-- `pagepilot_text_layout` 使用从 1 开始的正文段落序号 `start`、`end`。可指定 `first_line_chars=2`、`east_asia="宋体"` 和 `ascii="Times New Roman"`。`different_first_page` 作用于段落所在节。
+- `pagepilot_text_layout` 使用从 1 开始的正文段落序号 `start`、`end`。一次处理连续 1–500 段，不跨表格。位置来自 `pagepilot_context`。只指定需要改动的参数，保留其他格式。分节首页选项 `different_first_page` 限一个节。
 - `pagepilot_export_pdf` 在数据目录的 `exports` 下生成新 PDF，返回路径，保留源文档的未保存状态。需要单独保存 Word 时请明确要求。
 - 以上三个 PagePilot 工具需要 `document`。这六项操作在请求丢失回执时仅查询原请求编号、文档、窗口和写后版本相符的结果。无法证实时保留写入锁和只读检查。
 
@@ -134,3 +134,20 @@ Word 2010 基础类型可用；复选框同时要求文档兼容模式 ≥14。�
 关闭的 DOCX 可使用 `search_and_replace` 或 `track_replace`。工具对正文及表格中的普通段落做精确匹配，允许命中跨越多个格式片段。新文字继承第一个命中片段的格式，其余内容保留原格式。不会在新文字里继续查找。包含域、既有修订、超链接或特殊对象等复杂结构的段落保留，检查回执中的 `skippedParagraphs`。已开启修订的文件只能使用保留修订的写入。上限为 100 MiB 文件、单部件 64 MiB、1 万次命中和 200 万个新字符。
 
 更多设计依据见[接口和社区问题核对](WORD-DEVELOPER-REVIEW-v0.6.1.md)。
+
+
+## 通用段落版式
+
+`pagepilot_text_layout` 设置 Word 原生格式，按段落范围一次审批并回读，不自动保存。使用字符缩进不会写入前导空格，已有手打空格仍保留。重复修改样式定义请通过 `pagepilot_objects` 检查 style 对象。
+
+| 需求 | 参数示例 |
+|---|---|
+| 首行、悬挂、左右缩进 | `first_line_chars=2` 或 `first_line="2ch"` 二选一。左缩进 3 字符、悬挂 2 字符用 `left_indent="3ch"` 和 `first_line="-2ch"`。右缩进 `right_indent="5mm"` |
+| 段前段后 | `space_before="0.5line"`、`space_after="6pt"`。也支持 `auto` 或 `0pt` |
+| 行距 | `line_spacing="single"`、`"1.15x"`、`"1.5x"`、`"double"`、`"exact 22pt"`、`"at_least 18pt"`。需独立于文档网格时指定 `snap_to_grid=false` |
+| 字体与间距 | `east_asia="宋体"`、`ascii="Times New Roman"`、`font_size_pt=10.5`。字距 `letter_spacing="-0.2pt"` 紧缩，正值加宽，`"normal"` 恢复正常 |
+| 对齐、分页 | `alignment` 支持 left、center、right、justify、distribute。布尔项 `keep_with_next`、`keep_together`、`widow_control`、`page_break_before` 控制分页 |
+
+常用物理单位包括 pt、mm、cm 和 in。字符、行数与物理长度分别写入 Word 的对应属性。Word 可按模板继承两端对齐，保存时不一定生成直接的 `w:jc`。固定行距过小会裁字。不同字体、网格和打印环境影响实际分页。
+
+依据微软文档中关于[首行与悬挂缩进](https://learn.microsoft.com/en-us/office/vba/api/word.paragraphformat.characterunitfirstlineindent)、[行距规则](https://learn.microsoft.com/en-us/office/vba/api/word.paragraphformat.linespacingrule)、[行距换算](https://learn.microsoft.com/en-us/office/vba/api/word.paragraphformat.linespacing)、[段前行数](https://learn.microsoft.com/en-us/office/vba/api/word.paragraphformat.lineunitbefore)、[段后自动间距](https://learn.microsoft.com/en-us/office/vba/api/word.paragraphformat.spaceafterauto)及[字距](https://learn.microsoft.com/en-us/office/vba/api/word.font.spacing)的定义实现。网格开关另用 Word 实机验证过 `w:snapToGrid`。

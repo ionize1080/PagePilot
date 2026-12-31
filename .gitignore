@@ -11,3 +11,4 @@ node_modules/
 data/
 *.log
 native/pagepilot-core/target/
+native/pagepilot-ocr/target/

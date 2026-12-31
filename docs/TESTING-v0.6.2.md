@@ -32,3 +32,13 @@
 - 对照 [CanvasShapes.AddConnector](https://learn.microsoft.com/en-us/office/vba/api/word.canvasshapes.addconnector)、[DrawingML 起点引用](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.office2010.word.drawingshape.nonvisualconnectorproperties.startconnection?view=openxml-3.0.1) 与 [Range.InsertXML](https://learn.microsoft.com/en-us/office/vba/api/word.range.insertxml)。在本机，仅画箭头不能可靠建立连接。程序在内存中构建限定的图形结构并绑定端点，仅插入在折叠范围。没有接收外部 XML 的参数。
 - SmartArt 参考 [Word 布局集合](https://learn.microsoft.com/en-us/office/vba/api/word.application.smartartlayouts)、[节点位置](https://learn.microsoft.com/en-us/office/vba/api/office.msosmartartnodeposition)、[AllNodes](https://learn.microsoft.com/en-us/office/vba/api/office.smartart.allnodes)。社区的[多文本框案例](https://stackoverflow.com/questions/33982457/smartart-hierarchy-nodes-can-only-fill-in-one-textframe-of-each-node)和[层次读取问题](https://stackoverflow.com/questions/77883791/get-texts-of-organogram-smartart-in-vba)用于构造测试。跨应用经验需要在 Word 验证，本版仅开放已列出的常用布局和主节点文字。
 - 样式及排列参考 [渐变色标](https://learn.microsoft.com/en-us/office/vba/api/word.fillformat.gradientstops)、[线条属性](https://learn.microsoft.com/en-us/office/vba/api/word.lineformat)、[分布](https://learn.microsoft.com/en-us/office/vba/api/word.shaperange.distribute)和[组合](https://learn.microsoft.com/en-us/office/vba/api/word.shaperange.group)。本机部分画布无法直接执行 Distribute，按实际坐标和宽高计算间隙并回读。正文浮动形状组合要求交互式窗口。不同对象可能拒绝部分样式。本版没有开放任意 COM 调用。
+
+
+## 本地 OCR、长 PDF 和 Word 段落排版
+
+- 实机扫描测试使用本地年鉴，原件及转写稿不进仓库。308 页无文字层，约 388 秒。302 页有文字，6 页为空白或微量噪点。抽查 4 页中的 163 个数字和 3 个中间空位，均与放大原图一致。发现中文页眉错字、装饰符误读。另用测试脚本制成图文对照稿，Word 16.0 保存重开和导出均为 308 页。逐页归一化空白后，Word、TXT 和导出 PDF 与识别文字一致。对照稿排版是本次测试用的专门流程，不能推断任意复杂表格可自动还原。
+- `tests/pdf_ocr_regression.py <便携包根目录> --soak` 由便携 Python 运行。600 页中 12 页扫描，能从第 597 页开始检查。合成 240 页走常驻 MCP 工作进程，30 次分段，54.27 秒，240 个编号及页序核对通过，未触发复核。覆盖纯文字层、缓存、PNG、多帧 TIFF、DOCX、XLSX、PPTX、PPSX、两种 OOXML 扩展名别名和三个 ODF 媒体包。AES-256 PDF 测试依赖 qpdf，验证取消、错误密码、正确打开、工作区和版本隔离、重新锁定。样本口令随机生成，未写入工作区。
+- `tests/agent-ocr-regression.cjs` 覆盖局部复核、扩大范围、失效版本、无视觉、失败回退及离线。Qwen 3.8 Flash 只使用合成样本，首轮文本判断后取细节图和更宽图，最终识别出单词中误读的零，保留编号和金额。
+- 便携 OCR 组件（含 CPU 推理库、模型和许可文件）共 40,215,527 字节。独立按发行压缩级别测得 26,140,741 字节，约 24.93 MiB。此为新增组件体积。Rust 单元测试和 Clippy 通过。
+- `WordCorrections.exe --compose` 实测 Word 16.0 兼容模式 14。检查首行、悬挂、左右缩进、段前后行数/磅值/自动、最小/固定/倍数行距、字距、网格和分页。覆盖相对单位改物理长度、反向改回、错误单位和未知字段写入前拒绝。解包核实 XML，并重开读回继承的对齐和有效缩进。兼容模式不能替代 Word 2010 真机。实测中个别图表创建后的 Word/Excel 调用等待约 60 秒，后续成功，耗时仍有波动。
+- 使用当前工具 schema 和合成段落指令单独测试 Qwen 3.8 Flash 的参数生成。8 题中 7 题首轮符合要求，1 题返回了未知的悬挂缩进字段。实机用例确认写前拒绝，单独回放该轮及错误提示后生成了正确的左缩进、悬挂、正常字距和双倍行距。此结果与真实 Word 保存回读是两项独立测试。

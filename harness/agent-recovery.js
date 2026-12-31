@@ -189,7 +189,7 @@ const pagepilotRecovery=(()=>{
           word_live_add_table:'检查 rows、cols 和二维 data 的大小，position 用 end、start 或表格外的字符偏移。autofit 用 window、content 或 fixed。',
           word_live_format_table:'重新读取表格，核对从 1 开始的表号、行列及样式。合并表避免指定整列宽度。',
           pagepilot_table_layout:'核对物理单元格、标题行数和公式目标。公式只写入空单元格。',
-          pagepilot_text_layout:'检查正文段落序号、表格和分节范围，分别设置中西文字体。',
+          pagepilot_text_layout:'只传指定项。悬挂用负 first_line，左缩进另传 left_indent。缩进用 ch 或 cm，段距用 line 或 pt，行距用 1.5x 或 exact 20pt。',
           pagepilot_export_pdf:'导出失败，请检查数据目录的写权限及 Word PDF 支持。'
         }[name];
         if(reason)return {type:'input',message:'未写入。'+reason,next:'核对目标，继续可独立处理的部分。'};

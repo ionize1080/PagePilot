@@ -20,6 +20,11 @@ def put_tree(z,folder,prefix):
 version=args.version
 if not __import__('re').fullmatch(r'\d+\.\d+\.\d+(?:-[a-z0-9.]+)?',version):raise ValueError('Invalid release version')
 portable=out/f'PagePilot-{version}-portable-win-x64.zip'
+inventory=set((repo/'dist/manifest.sha256').read_text('utf-8').splitlines())
+for name in ('pagepilot-ocr.exe','det.onnx','rec.onnx','onnxruntime.dll','PaddleOCR-LICENSE.txt','RapidOCR-LICENSE.txt','ONNXRuntime-LICENSE.txt','ONNXRuntime-ThirdPartyNotices.txt','Rust-ThirdPartyNotices.txt'):
+    relative='bridge/ocr/'+name
+    if hashlib.sha256((repo/'dist'/relative).read_bytes()).hexdigest()+'  '+relative not in inventory:
+        raise ValueError('Missing or stale OCR runtime: '+name)
 with zipfile.ZipFile(portable,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
     for name in ['PagePilot.dll','PagePilot.Manager.exe','manifest.sha256','Python','Browser','Chatbox','bridge','vendor','Media']:
         p=repo/'dist'/name

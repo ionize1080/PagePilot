@@ -383,7 +383,7 @@ class WorkspaceStore {
       });
       const chunks = []; let bytes = 0, settled = false;
       const done = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolve(value); };
-      const timer = setTimeout(() => { child.kill(); done(Error('文件处理超时，请缩小读取范围')); }, 45000);
+      const timer = setTimeout(() => { child.kill(); done(Error('文件处理超时，请缩小读取范围')); }, operation==='pdf_access'?130000:45000);
       child.stdout.on('data', chunk => { bytes += chunk.length; if (bytes > 8 * 1024 * 1024) { child.kill(); done(Error('结果过大')); } else chunks.push(chunk); });
       child.on('error', error => done(error));
       child.on('close', () => { try { const data = JSON.parse(Buffer.concat(chunks).toString('utf8')); done(data.error ? Error(data.error) : null, data.result); } catch { done(Error('文件处理组件未就绪，请重新解压完整发布包')); } });
@@ -496,6 +496,13 @@ function install({ ipcMain, dialog, primary, folder, root }) {
       const checked = store.resultPath(session, args.id);
       await fs.promises.unlink(checked);
       return { deleted: true,empty:!fs.readdirSync(path.dirname(checked)).some(n=>!n.startsWith('.')) };
+    }
+    if (action === 'pdfAccess') {
+      const workspace_id=store.get(session).id;
+      if(args.workspace_id!==workspace_id||!args.revision||typeof args.id!=='string')throw Error('工作区已变化，请刷新后重试。');
+      const handle=win.getNativeWindowHandle();
+      const parent=handle.length===8?Number(handle.readBigUInt64LE()):handle.readUInt32LE();
+      return store.singleWorker('pdf_access',{workspace_id,file_id:args.id,expected_revision:args.revision,parent});
     }
     if (action === 'remove') return store.remove(session, args.id);
     if (action === 'collection') {

@@ -31,6 +31,11 @@ if($LASTEXITCODE -ne 0){throw 'Chatbox build dependency preparation failed'}
 if($LASTEXITCODE -ne 0){throw 'Chatbox extraction failed'}
 foreach($name in @('bridge','vendor','scripts')) {Copy-Item (Join-Path $repo $name) $dist -Recurse -Force}
 foreach($name in @('Enable.cmd','Disable.cmd','Enable-Machine.cmd','Disable-Machine.cmd','Rollback-Machine.cmd','Manager-Machine.cmd','Replace-Machine.cmd','README.md','LICENSE','THIRD-PARTY-NOTICES.md','runtime.example.json')) {Copy-Item (Join-Path $repo $name) $dist -Force}
+if(-not (Get-Command cargo -ErrorAction SilentlyContinue)){throw 'Rust is required to build the portable OCR worker.'}
+& cargo build --release --locked --manifest-path (Join-Path $repo 'native/pagepilot-ocr/Cargo.toml')
+if($LASTEXITCODE -ne 0){throw 'Rust OCR worker build failed'}
+& $BuildPython (Join-Path $repo 'scripts/Prepare-OCR.py') --root $dist
+if($LASTEXITCODE -ne 0){throw 'OCR assets preparation failed'}
 Write-Output 'Portable runtime prepared. No installer was executed.'
 
 & $BuildPython (Join-Path $repo "scripts\Manifest.py") --root $dist

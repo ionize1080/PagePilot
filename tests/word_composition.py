@@ -88,6 +88,28 @@ try:
   insert(4,'after',['After','Final'])
   assert [p['text'].rstrip('\r') for p in context()['paragraphs']]==['Heading','One','Two','Three','Tail','After','Final']
   call('pagepilot_text_layout',document=str(file),start=2,end=4,first_line_chars=2,east_asia='宋体',ascii='Times New Roman',different_first_page=True)
+  def layout(i,fail=False,**args):
+   return call('pagepilot_text_layout',fail,document=str(file),start=i,**args)
+  layout(1,True,first_line='2ch',first_line_chars=2)
+  layout(1,True,left_indent='4cm',space_after='1.5x')
+  layout(1,True,line_spacing='exact 1.5x')
+  layout(1,True,line_spacing='twenty')
+  layout(1,True,letter_spacing='2line')
+  layout(1,True,first_line='2ch',line_spacing='13')
+  layout(1,True,space_after='8pt',line_space='1.5x')
+  layout(1,True,alignment='',first_line='-2ch',hanging_chars='2')
+  layout(1,alignment='center',font_size_pt=16,keep_with_next=True,space_before='auto',space_after='6pt',line_spacing='single')
+  layout(2,end=3,left_indent='1.5ch',right_indent='0.5ch',line_spacing='1.25x',space_before='0.5line',space_after='1行',
+         letter_spacing='0.5pt',snap_to_grid=False,alignment='justify',keep_together=True,widow_control=True)
+  # Switch character/line units to lengths. Old relative values must not win.
+  layout(3,first_line='0.5in',left_indent='1.27cm',right_indent='2.54mm',line_spacing='exact 20pt',space_before='3磅',space_after='6pt')
+  layout(4,first_line='-1.5字符',left_indent='1.5ch',line_spacing='at_least 18pt',space_before='0pt',letter_spacing='-0.25pt')
+  layout(5,first_line='2.25ch',line_spacing='1.5x',space_after='auto',alignment='right')
+  layout(6,left_indent='1.27cm',first_line='-0.5cm',letter_spacing='-0.2pt',line_spacing='at_least 18pt')
+  layout(6,left_indent='3ch',first_line='-2ch',letter_spacing='normal',line_spacing='double',page_break_before=False,snap_to_grid=True)
+  layout(7,left_indent='0.75cm',right_indent='2mm',first_line='4mm',space_after='0.5line',alignment=None)
+  layout(7,line_spacing='1.15倍',space_before='0.75line',space_after='0')
+  assert [p['text'].rstrip('\r') for p in context()['paragraphs']]==['Heading','One','Two','Three','Tail','After','Final']
   call('word_live_add_table',True,rows=1,cols=1,data=[['overflow','x']])
   call('word_live_add_table',data=[['Group','Order'],['A',13],['B',17]])
   call('word_live_format_table',True,table_index=3,border_style='single')
@@ -117,6 +139,28 @@ try:
   else:
    assert seen('//w:ind[@w:firstLineChars="200"]') and seen('//w:titlePg')
    assert seen('//w:rFonts[@w:ascii="Times New Roman" and @w:eastAsia="宋体"]')
+   def attr(i,tag,key):
+    # A drawing can add its own anchor paragraph between the edited ones.
+    name=['Heading','One','Two','Three','Tail','After','Final'][i-1]
+    e=seen(f'/w:document/w:body/w:p[w:r/w:t="{name}"]/w:pPr/w:{tag}/@w:{key}')
+    return e[0] if e else None
+   assert attr(1,'jc','val')=='center' and attr(1,'spacing','beforeAutospacing')=='1'
+   assert attr(2,'ind','leftChars')=='150' and attr(2,'ind','rightChars')=='50'
+   assert attr(2,'spacing','beforeLines')=='50' and attr(2,'spacing','afterLines')=='100'
+   # Some Word templates inherit justification directly from the Normal style.
+   assert attr(2,'snapToGrid','val')=='0'
+   assert attr(5,'jc','val')=='right'
+   assert attr(3,'ind','left')=='720' and attr(3,'ind','right')=='144' and attr(3,'ind','firstLine')=='720'
+   assert not attr(3,'ind','firstLineChars') and not attr(3,'spacing','beforeLines')
+   assert attr(3,'spacing','before')=='60' and attr(3,'spacing','after')=='120'
+   assert attr(6,'ind','hangingChars')=='200' and attr(6,'ind','leftChars')=='300'
+   assert attr(7,'ind','firstLine')=='227' and attr(7,'ind','right')=='113'
+   assert attr(4,'ind','hangingChars')=='150' and attr(5,'ind','firstLineChars')=='225'
+   assert attr(5,'spacing','afterAutospacing')=='1' and attr(7,'spacing','beforeLines')=='75'
+   for i,n,rule in [(2,300,'auto'),(3,400,'exact'),(4,360,'atLeast'),(5,360,'auto'),(6,480,'auto'),(7,276,'auto')]:
+    assert attr(i,'spacing','line')==str(n) and attr(i,'spacing','lineRule')==rule,i
+   assert seen('//w:rPr/w:spacing[@w:val="10"]') and seen('//w:rPr/w:spacing[@w:val="-5"]')
+   print('PASS Word spacing, indentation, mixed units, auto, negative tracking and pagination')
    sheet=load_workbook(io.BytesIO(z.read(next(p for p in z.namelist() if p.endswith('.xlsx'))))).active
    assert [sheet['B2'].value,sheet['B3'].value]==[50,72]
    assert len(seen('//*[local-name()="tailEnd" or local-name()="headEnd"]'))>=4

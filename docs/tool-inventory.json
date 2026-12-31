@@ -4261,7 +4261,7 @@
   },
   {
     "name": "pagepilot_text_layout",
-    "description": "Word paragraph layout. Inclusive 1-based paragraph indices, end defaults to start. Up to 500 paragraphs outside tables. first_line_chars=2 for two Chinese characters, east_asia and ascii are independent font names. different_first_page changes the enclosing section only. Does not save.",
+    "description": "Set native Word formatting for 1..500 consecutive non-table paragraphs (1-based, inclusive, end defaults to start). Pass only requested changes. first_line_chars=2 or first_line=\"2ch\" sets first-line offset. Hanging indent is a negative first_line. Independently set left_indent and right_indent for whole-paragraph offsets. Example: 左缩进2字符，悬挂1字符 → left_indent=\"2ch\", first_line=\"-1ch\". Units: ch, pt, cm, mm, in. Indentation never implies alignment. space_before/space_after: \"0.5line\", \"6pt\", \"auto\" or length. line_spacing: \"1.25x\", \"exact 20pt\", \"at_least 12pt\" or single/1.5x/double. snap_to_grid=false for grid-independent spacing. letter_spacing takes signed lengths or normal (reset to zero). alignment: left/center/right/justify/distribute. east_asia and ascii are font names. different_first_page applies to one section. Does not save.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4272,59 +4272,75 @@
           "type": "integer"
         },
         "end": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "integer"
         },
         "first_line_chars": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "number"
         },
         "east_asia": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "string"
         },
         "ascii": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "string"
         },
         "different_first_page": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
+          "type": "boolean"
+        },
+        "first_line": {
+          "type": "string",
+          "description": "首行正，悬挂负。若同时指定左缩进，另传 left_indent。"
+        },
+        "left_indent": {
+          "type": "string",
+          "description": "左缩进，例 1cm 或 2ch。即使有悬挂或首行缩进，也要独立传入用户指定的左缩进。"
+        },
+        "right_indent": {
+          "type": "string",
+          "description": "右缩进，独立于左缩进和对齐。"
+        },
+        "space_before": {
+          "type": "string",
+          "description": "段前。只在明确要求时设置，未提及请省略。"
+        },
+        "space_after": {
+          "type": "string",
+          "description": "段后。段前不代表段后，未提及请省略，不能补零。"
+        },
+        "line_spacing": {
+          "type": "string"
+        },
+        "letter_spacing": {
+          "type": "string",
+          "description": "字距。加宽写 1pt，紧缩写 -0.5pt，明确要求普通或正常时写 normal。"
+        },
+        "font_size_pt": {
+          "type": "number"
+        },
+        "alignment": {
+          "enum": [
+            "left",
+            "center",
+            "right",
+            "justify",
+            "distribute"
           ],
-          "default": null
+          "type": "string",
+          "description": "仅当用户明确指定对齐方式时传入。左右缩进、悬挂、行距均不代表对齐，请省略此项。"
+        },
+        "snap_to_grid": {
+          "type": "boolean"
+        },
+        "keep_with_next": {
+          "type": "boolean"
+        },
+        "keep_together": {
+          "type": "boolean"
+        },
+        "widow_control": {
+          "type": "boolean"
+        },
+        "page_break_before": {
+          "type": "boolean"
         }
       },
       "required": [

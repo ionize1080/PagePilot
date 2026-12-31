@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 using Args=System.Collections.Generic.Dictionary<string,object>;
 namespace PagePilot {
  // Pure construction first. Run and verify on the bound Word STA in one undo record.
- internal static class WordComposition {
+ internal static partial class WordComposition {
   static string Str(Args a,string k,string d="")=>a.TryGetValue(k,out var o)?(string)o:d;
   static int Int(Args a,string k,int d=0)=>a.TryGetValue(k,out var o)?(int)o:d;
   static bool Flag(Args a,string k)=>a.TryGetValue(k,out var o)&&(bool)o;
@@ -282,28 +282,6 @@ namespace PagePilot {
     foreach(var change in edits)change();
     Require(verify.All(test=>test()));
    }};
-  }
-  static Plan Layout(dynamic doc,Args a){
-   int first=Int(a,"start"),last=Int(a,"end",first);
-   Require(first>0&&last>=first&&last<=(int)doc.Paragraphs.Count&&last-first<500);
-   dynamic range=doc.Range(doc.Paragraphs[first].Range.Start,doc.Paragraphs[last].Range.End);
-   Require((int)range.Tables.Count==0&&range.ParentContentControl==null);
-   var edits=new List<Action>();
-   if(a.TryGetValue("first_line_chars",out object chars)){
-    float n=Num(chars,-10,10);
-    edits.Add(()=>{range.ParagraphFormat.CharacterUnitFirstLineIndent=n;Require(Math.Abs((float)range.ParagraphFormat.CharacterUnitFirstLineIndent-n)<0.01);});
-   }
-   foreach(string key in new[]{"ascii","east_asia"})if(a.ContainsKey(key)){
-    string value=Str(a,key);Require(Plain(value)&&value.Length>0&&value.Length<=64);
-    if(key=="ascii")edits.Add(()=>{range.Font.NameAscii=value;Require((string)range.Font.NameAscii==value);});
-    else edits.Add(()=>{range.Font.NameFarEast=value;Require((string)range.Font.NameFarEast==value);});
-   }
-   if(a.ContainsKey("different_first_page")){
-    Require((int)range.Sections.Count==1);int v=Flag(a,"different_first_page")?-1:0;
-    edits.Add(()=>{range.Sections[1].PageSetup.DifferentFirstPageHeaderFooter=v;Require((int)range.Sections[1].PageSetup.DifferentFirstPageHeaderFooter==v);});
-   }
-   Require(edits.Count>0);
-   return new Plan{Count=last-first+1,Apply=()=>{foreach(var change in edits)change();}};
   }
   // Never overwrite a PDF or accept a destination chosen by the model.
   static Plan Export(dynamic doc,Args a){

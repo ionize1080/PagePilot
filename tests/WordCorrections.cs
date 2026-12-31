@@ -189,6 +189,15 @@ class WordCorrections {
        !(bool)doc.Tables[1].Cell(49,5).Range.Text.Contains("Last"))throw new Exception("Merged grid changed");
      }else if((int)doc.InlineShapes.Count!=1||(int)doc.Shapes.Count!=1||
         !((string)doc.Content.Text).StartsWith("Heading\rOne\rTwo\rThree\r"))throw new Exception("Reopened figure or paragraph mismatch");
+     if(!live&&!merged){
+      dynamic a=doc.Paragraphs[2].Format,b=doc.Paragraphs[3].Format,c=doc.Paragraphs[4].Format;
+      if((int)a.Alignment!=3||(int)a.DisableLineHeightGrid!= -1||(int)a.KeepTogether!= -1||
+         (float)a.CharacterUnitFirstLineIndent!=2f||(float)a.LineUnitBefore!=.5f||(float)a.LineSpacing!=15f||
+         (float)b.FirstLineIndent!=36f||(float)b.LeftIndent!=36f||(int)b.LineSpacingRule!=4||
+         (float)b.SpaceBefore!=3f||(int)c.LineSpacingRule!=3||(float)c.CharacterUnitFirstLineIndent!= -1.5f)
+        throw new Exception("Paragraph units or inherited alignment changed on reopen");
+      Console.WriteLine("PASS spacing and effective alignment after reopen");
+     }
      Console.WriteLine("PASS Word reopened the saved artifact in mode 14");return;
     }
     if(headers){

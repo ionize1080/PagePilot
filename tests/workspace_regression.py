@@ -23,8 +23,8 @@ def pdf(path, jpeg=None, text=None):
     objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
     content = b'q 600 0 0 400 0 0 cm /Im Do Q' if jpeg else b'BT /F1 18 Tf 30 320 Td (Research revenue 120. Growth 20 percent.) Tj ET'
     if text is not None:
-        assert not jpeg and not any(c in text for c in '()\\')
-        content=b'BT /F1 12 Tf 25 320 Td ('+text.encode('ascii')+b') Tj ET'
+        assert not any(c in text for c in '()\\')
+        content=(content+b' ' if jpeg else b'')+b'BT /F1 12 Tf 25 320 Td ('+text.encode('ascii')+b') Tj ET'
     objects.append(b'<< /Length ' + str(len(content)).encode() + b' >>\nstream\n' + content + b'\nendstream')
     if jpeg:
         objects.append(b'<< /Type /XObject /Subtype /Image /Width 600 /Height 400 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + str(len(jpeg)).encode() + b' >>\nstream\n' + jpeg + b'\nendstream')
@@ -53,6 +53,7 @@ def fixtures(folder):
     d.text((80, 340), '40', font=font, fill='black'); d.text((320, 340), '60', font=font, fill='black')
     im.save(folder / 'chart.png'); out = io.BytesIO(); im.save(out, format='JPEG')
     pdf(folder / 'text.pdf'); pdf(folder / 'scan.pdf', out.getvalue())
+    pdf(folder / 'scan-with-footer.pdf',out.getvalue(),'001')
     from docx import Document
     doc = Document(); doc.add_heading('Research heading', 1); doc.add_paragraph('Office evidence ORCHID-731, revenue 120.')
     table = doc.add_table(rows=2, cols=2); table.cell(0, 0).text = 'Revenue'; table.cell(0, 1).text = '120'; table.cell(1, 0).text = 'Profit'; table.cell(1, 1).text = '50'
@@ -97,17 +98,20 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn('SHOULD_NOT_APPEAR', str(self.read('page.html')))
         self.assertIn('120', str(self.read('text.pdf')))
         self.assertIn('workspace_view', str(self.read('scan.pdf')))
+        footer=self.read('scan-with-footer.pdf',ocr='off')['units'][0]
+        self.assertEqual(footer['text'],'001')
+        self.assertTrue(footer['visual'])
         with self.assertRaises(Exception): self.read('invalid.pdf')
     def test_pdf_resume_on_crlf(self):
         from unittest.mock import patch
         requested = []
-        def pages(path, start):
+        def pages(path, start, *binding):
             requested.append(start)
             yield 'page 35','文'*255+'\r\n末'
         with patch.object(files,'pdf_units',pages):
-            start = self.read('text.pdf', start=35, max_chars=256)
+            start = self.read('text.pdf', start=35, max_chars=256, ocr='off')
             self.assertEqual(start['next'],dict(start=35,offset=255))
-            end = self.read('text.pdf', **start['next'], max_chars=256)
+            end = self.read('text.pdf', **start['next'], max_chars=256, ocr='off')
             self.assertEqual(end['units'][0]['text'],'\r\n末')
             self.assertEqual(end['units'][0]['unit'],35)
             self.assertIsNone(end['next'])
@@ -115,7 +119,7 @@ class WorkspaceTests(unittest.TestCase):
         # Only one character remains after the preceding page. Start the
         # next page on the next request instead of returning a phantom unit.
         with patch.object(files,'pdf_units',return_value=iter([('page 1','A'*255),('page 2','\r\nB')])):
-            start = self.read('text.pdf', max_chars=256)
+            start = self.read('text.pdf', max_chars=256, ocr='off')
             self.assertEqual(len(start['units']),1)
             self.assertEqual(start['next'],dict(start=2,offset=0))
 
