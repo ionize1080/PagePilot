@@ -8,7 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(sys.argv[1]).resolve()
-VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.1'
+VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.2'
 prefix = f'PagePilot-{VERSION}'
 tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode('utf-8').split('\0'))
 

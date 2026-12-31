@@ -20,6 +20,8 @@ namespace PagePilot {
   internal static object Execute(Connect host,string name,Dictionary<string,object>a){
    if(host.App.Documents.Count==0)throw new Exception("没有打开的文档。");dynamic doc=host.App.ActiveDocument;
    if(name=="pagepilot_context")return host.Context();
+   if(name=="compose_receipt")return WordComposition.Receipt(host,doc,a);
+   if(name=="compose_check"||name=="compose_apply")return WordComposition.Execute(host,doc,a,name=="compose_check");
    if(name=="pagepilot_replace_check"||name=="pagepilot_replace_batch")
     return TextCorrections.Execute(host,doc,a,name=="pagepilot_replace_check");
    if(name=="pagepilot_remove_header_lines"||name=="pagepilot_header_lines_check")

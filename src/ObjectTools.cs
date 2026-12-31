@@ -8,6 +8,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using System.IO;
+using System.IO.Compression;
+using System.Text.RegularExpressions;
 namespace PagePilot {
  // Explicit, sparse property edits. Never exposes arbitrary COM invocation or OLE activation.
  internal static class ObjectTools {
@@ -29,16 +31,78 @@ namespace PagePilot {
    {"toc",new[]{"UpperHeadingLevel","LowerHeadingLevel","UseHeadingStyles","UseOutlineLevels","UseHyperlinks","IncludePageNumbers","RightAlignPageNumbers","TabLeader"}},
    {"inline",new[]{"Width","Height","LockAspectRatio","AlternativeText","Title","ScaleWidth","ScaleHeight","PictureFormat.CropLeft","PictureFormat.CropRight","PictureFormat.CropTop","PictureFormat.CropBottom","PictureFormat.Brightness","PictureFormat.Contrast"}},
    {"shape",new[]{"Name","Width","Height","Left","Top","Rotation","LockAspectRatio","AlternativeText","Title","WrapFormat.Type","WrapFormat.DistanceTop","WrapFormat.DistanceBottom","WrapFormat.DistanceLeft","WrapFormat.DistanceRight","RelativeHorizontalPosition","RelativeVerticalPosition","LockAnchor","LayoutInCell","Line.Visible","Line.Weight","Line.ForeColor.RGB","Fill.Visible","Fill.ForeColor.RGB","TextFrame.MarginLeft","TextFrame.MarginRight","TextFrame.MarginTop","TextFrame.MarginBottom","PictureFormat.CropLeft","PictureFormat.CropRight","PictureFormat.CropTop","PictureFormat.CropBottom"}},
+   {"smartart",Array.Empty<string>()},
    {"chart",new[]{"ChartType","HasTitle","ChartTitle.Text","HasLegend","Legend.Position","ChartStyle"}},
    {"ole",new[]{"AlternativeText","Width","Height","OLEFormat.IconLabel","LinkFormat.AutoUpdate","LinkFormat.Locked"}},
    {"equation",new[]{"Type","Justification"}},
-   {"paragraph",new[]{"Format.LeftIndent","Format.RightIndent","Format.FirstLineIndent","Format.SpaceBefore","Format.SpaceAfter","Format.LineSpacingRule","Format.LineSpacing","Format.KeepWithNext","Format.KeepTogether","Format.PageBreakBefore","Format.WidowControl","Format.Alignment","OutlineLevel"}},
-   {"style",new[]{"NameLocal","BaseStyle","NextParagraphStyle","AutomaticallyUpdate","Font.Name","Font.NameAscii","Font.NameFarEast","Font.Size","Font.Bold","Font.Italic","Font.Color","ParagraphFormat.LeftIndent","ParagraphFormat.RightIndent","ParagraphFormat.FirstLineIndent","ParagraphFormat.SpaceBefore","ParagraphFormat.SpaceAfter","ParagraphFormat.LineSpacingRule","ParagraphFormat.LineSpacing","ParagraphFormat.Alignment"}},
-   {"range",new[]{"Font.Name","Font.NameAscii","Font.NameFarEast","Font.Size","Font.Bold","Font.Italic","Font.Color","ParagraphFormat.Alignment","ParagraphFormat.LeftIndent","ParagraphFormat.RightIndent","ParagraphFormat.FirstLineIndent"}}
+   {"paragraph",new[]{"Format.LeftIndent","Format.RightIndent","Format.FirstLineIndent","Format.CharacterUnitFirstLineIndent","Range.Font.NameAscii","Range.Font.NameFarEast","Format.SpaceBefore","Format.SpaceAfter","Format.LineSpacingRule","Format.LineSpacing","Format.KeepWithNext","Format.KeepTogether","Format.PageBreakBefore","Format.WidowControl","Format.Alignment","OutlineLevel"}},
+   {"style",new[]{"NameLocal","BaseStyle","NextParagraphStyle","AutomaticallyUpdate","Font.Name","Font.NameAscii","Font.NameFarEast","Font.Size","Font.Bold","Font.Italic","Font.Color","ParagraphFormat.LeftIndent","ParagraphFormat.RightIndent","ParagraphFormat.FirstLineIndent","ParagraphFormat.CharacterUnitFirstLineIndent","ParagraphFormat.SpaceBefore","ParagraphFormat.SpaceAfter","ParagraphFormat.LineSpacingRule","ParagraphFormat.LineSpacing","ParagraphFormat.Alignment"}},
+   {"range",new[]{"Font.Name","Font.NameAscii","Font.NameFarEast","Font.Size","Font.Bold","Font.Italic","Font.Color","ParagraphFormat.Alignment","ParagraphFormat.LeftIndent","ParagraphFormat.RightIndent","ParagraphFormat.FirstLineIndent","ParagraphFormat.CharacterUnitFirstLineIndent"}}
   };
   static string S(Dictionary<string,object>a,string k,string d="")=>a.ContainsKey(k)?Convert.ToString(a[k],CultureInfo.InvariantCulture):d;
-  static int I(Dictionary<string,object>a,string k,int d=0)=>a.ContainsKey(k)?Convert.ToInt32(a[k],CultureInfo.InvariantCulture):d;
+  static int I(Dictionary<string,object>a,string k,int d=0){
+   if(!a.TryGetValue(k,out object raw))return d;
+   if(raw is int n)return n;
+   if(raw is string text&&int.TryParse(text,NumberStyles.Integer,CultureInfo.InvariantCulture,out int value))return value;
+   throw new ArgumentException(k+" 需要整数索引，请使用 scope 中从 1 开始的序号，句柄仅用于编辑。");
+  }
   static Dictionary<string,object> D(Dictionary<string,object>a,string k)=>a.ContainsKey(k)&&a[k]!=null?(Dictionary<string,object>)a[k]:new Dictionary<string,object>();
+  // With a live chart, Word asks Excel to repackage its sheet during
+  // WordOpenXML. Every second, even with no edit, docProps/core.xml changes.
+  // Bind every actual entry and its name, ignoring only the export time.
+  // Unknown or oversized packages retain the exact original bytes.
+  static void NormalizeChartTimes(XDocument xml){
+   XNamespace pkg="http://schemas.microsoft.com/office/2006/xmlPackage";
+   XNamespace rel="http://schemas.openxmlformats.org/package/2006/relationships";
+   var charts=new HashSet<string>(xml.Root.Elements(pkg+"part")
+    .Where(x=>((string)x.Attribute(pkg+"name")??"").StartsWith("/word/charts/_rels/",StringComparison.Ordinal))
+    .Descendants(rel+"Relationship")
+    .Where(x=>(string)x.Attribute("Type")=="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package"&&
+              ((string)x.Attribute("Target")??"").StartsWith("../embeddings/",StringComparison.Ordinal)&&
+              (string)x.Attribute("TargetMode")!="External")
+    .Select(x=>"/word/"+((string)x.Attribute("Target")).Substring(3)));
+   if(charts.Count==0)return;
+   int remaining=16*1024*1024;
+   foreach(var part in xml.Root.Elements(pkg+"part")){
+    if(!charts.Contains((string)part.Attribute(pkg+"name"))||
+       (string)part.Attribute(pkg+"contentType")!="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")continue;
+    var data=part.Element(pkg+"binaryData");
+    if(data==null||data.Value.Length>remaining)continue;
+    try{
+     byte[] bytes=Convert.FromBase64String(data.Value);
+     remaining-=bytes.Length;
+     using(var archive=new ZipArchive(new MemoryStream(bytes,false),ZipArchiveMode.Read)){
+      if(archive.Entries.Count>128||archive.GetEntry("xl/workbook.xml")==null)continue;
+      var stamp=archive.GetEntry("docProps/core.xml");
+      if(stamp==null||stamp.Length>32768)continue;
+      using(var sha=SHA256.Create())
+      using(var parts=new MemoryStream())
+      using(var writer=new BinaryWriter(parts,Encoding.UTF8,true)){
+       foreach(var entry in archive.Entries){
+        if(entry.Length>remaining)throw new InvalidDataException();
+        remaining-=(int)entry.Length;
+        byte[] content=new byte[(int)entry.Length];
+        using(var input=entry.Open()){
+         for(int offset=0;offset<content.Length;){
+          int read=input.Read(content,offset,content.Length-offset);
+          if(read==0)throw new InvalidDataException();
+          offset+=read;
+         }
+         if(input.ReadByte()!=-1)throw new InvalidDataException();
+        }
+        if(entry==stamp){
+         string value=new UTF8Encoding(false,true).GetString(content);
+         content=Encoding.UTF8.GetBytes(Regex.Replace(value,
+          @"(<dcterms:modified xsi:type=""dcterms:W3CDTF"">)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ(</dcterms:modified>)","$1$2"));
+        }
+        writer.Write(entry.FullName);writer.Write(sha.ComputeHash(content));
+       }
+       writer.Flush();data.Value="chart:"+Convert.ToBase64String(sha.ComputeHash(parts.ToArray()));
+      }
+     }
+    }catch(Exception e)when(e is InvalidDataException||e is IOException||e is FormatException||e is ArgumentException||e is NotSupportedException){}
+   }
+  }
   internal static string Hash(dynamic doc){
    var xml=System.Xml.Linq.XDocument.Parse((string)doc.WordOpenXML);string w="http://schemas.openxmlformats.org/wordprocessingml/2006/main",w14="http://schemas.microsoft.com/office/word/2010/wordml";
    foreach(var e in xml.Descendants().Where(x=>x.Name.NamespaceName==w&&new[]{"rsids","proofErr","proofState"}.Contains(x.Name.LocalName)).ToList())e.Remove();
@@ -49,10 +113,11 @@ namespace PagePilot {
    // Word regenerates this transient OLE export identifier on each snapshot.
    // Relationship targets and the embedded payload remain in the fingerprint.
    foreach(var attr in xml.Descendants().Where(x=>x.Name.NamespaceName=="urn:schemas-microsoft-com:office:office"&&x.Name.LocalName=="OLEObject").Attributes("ObjectID").ToList())attr.Remove();
+   NormalizeChartTimes(xml);
    using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting))));
   }
-  static object Get(object obj,string path){foreach(string part in path.Split('.'))obj=obj.GetType().InvokeMember(part,BindingFlags.GetProperty,null,obj,null,CultureInfo.InvariantCulture);return obj;}
-  static void Set(object obj,string path,object value){var parts=path.Split('.');for(int i=0;i<parts.Length-1;i++)obj=Get(obj,parts[i]);obj.GetType().InvokeMember(parts.Last(),BindingFlags.SetProperty,null,obj,new[]{value},CultureInfo.InvariantCulture);}
+  internal static object Get(object obj,string path){foreach(string part in path.Split('.'))obj=obj.GetType().InvokeMember(part,BindingFlags.GetProperty,null,obj,null,CultureInfo.InvariantCulture);return obj;}
+  internal static void Set(object obj,string path,object value){var parts=path.Split('.');for(int i=0;i<parts.Length-1;i++)obj=Get(obj,parts[i]);obj.GetType().InvokeMember(parts.Last(),BindingFlags.SetProperty,null,obj,new[]{value},CultureInfo.InvariantCulture);}
   static dynamic Range(dynamic doc,Dictionary<string,object>s){
    string area=S(s,"area","main");dynamic range;
    if(area=="main")range=doc.Content.Duplicate;
@@ -70,23 +135,55 @@ namespace PagePilot {
    if(startPos<first||endPos<startPos||endPos>last)throw new Exception("范围超出目标文本区域");range.SetRange(startPos,endPos);return range;
   }
   static void CheckIndex(int n,int count){if(n<1||n>count)throw new Exception("索引超出范围 1.."+count);}
-  internal static object Schema(int major,int compatibility=15){return new{minimumWord=14,propertySets=properties,scope=new{areas=new[]{"main","header","footer","story","shape","page"},coordinates="Word character offsets within selected story; section/type/chain/index are 1-based; header type: 1 primary, 2 first page, 3 even pages"},modern=new{commentThreads=major>=15,repeatingSectionControl=major>=15&&compatibility>=15,checkboxControl=major>=14&&compatibility>=14,controlColorAndAppearance=major>=15&&compatibility>=15},operations=new[]{"set","text","delete","update","unlink","linearize","build_up","equation_text","split_cell","merge_cell","tab_add","tab_clear","dropdown_add","dropdown_delete","dropdown_select","convert_inline","convert_float","replace_image","series_set","series_delete","row_add","column_add","autofit","columns_set"},createKinds=new[]{"field","bookmark","control","footnote","endnote","toc","equation","textbox","shape","picture","table","section_break","page_break","style"},limitations=new[]{"No OLE activation, embedded application automation or arbitrary COM execution.","Object handles expire after any document change; inspect again.","Page ranges depend on current pagination; page setup belongs to sections.","Property support is probed on each object; missing interfaces are reported.","Ranges ending in table-cell markers cannot be replaced wholesale; select an inner range."}};}
+  internal static object Schema(int major,int compatibility=15){return new{minimumWord=14,drawing=WordFigures.DrawingSchema(major,compatibility),propertySets=properties,scope=new{areas=new[]{"main","header","footer","story","shape","page"},coordinates="Word character offsets within selected story; section/type/chain/index are 1-based; header type: 1 primary, 2 first page, 3 even pages"},modern=new{commentThreads=major>=15,repeatingSectionControl=major>=15&&compatibility>=15,checkboxControl=major>=14&&compatibility>=14,controlColorAndAppearance=major>=15&&compatibility>=15},operations=new[]{"set","text","delete","update","unlink","linearize","build_up","equation_text","split_cell","merge_cell","tab_add","tab_clear","dropdown_add","dropdown_delete","dropdown_select","convert_inline","convert_float","replace_image","series_set","series_delete","vector_style","align","distribute","group","ungroup","smartart_text","row_add","column_add","autofit","columns_set"},createKinds=new[]{"field","bookmark","control","footnote","endnote","toc","equation","textbox","shape","picture","table","chart","flowchart","vector","smartart","section_break","page_break","style"},limitations=new[]{"No arbitrary COM or existing OLE activation. New charts populate their own internal Excel sheet.","Object handles expire after any document change; inspect again.","Page ranges depend on current pagination; page setup belongs to sections.","Property support is probed on each object; missing interfaces are reported.","Ranges ending in table-cell markers cannot be replaced wholesale; select an inner range."}};}
+  // Word exposes a number of IDispatch collections without a working
+  // _NewEnum (notably Borders). Do not cast a COM proxy to IEnumerable.
+  static IEnumerable<object> Indexed(dynamic collection){
+   int total=(int)collection.Count;
+   for(int i=1;i<=total;i++)yield return collection[i];
+  }
   static IEnumerable<object> Items(dynamic doc,string kind,Dictionary<string,object>s){
-   if(kind=="section"){foreach(dynamic x in doc.Sections)yield return x;yield break;}
-   if(kind=="style"){foreach(dynamic x in doc.Styles)yield return x;yield break;}
+   if(kind=="section"){foreach(dynamic x in Indexed(doc.Sections))yield return x;yield break;}
+   if(kind=="style"){foreach(dynamic x in Indexed(doc.Styles))yield return x;yield break;}
    if(kind=="header"||kind=="footer"){CheckIndex(I(s,"section",1),(int)doc.Sections.Count);dynamic sec=doc.Sections[I(s,"section",1)];for(int t=1;t<=3;t++)yield return kind=="header"?sec.Headers[t]:sec.Footers[t];yield break;}
    dynamic r=Range(doc,s),collection=null;
    if(kind=="range"){yield return r;yield break;}
    if(kind=="row"||kind=="column"||kind=="border"){
     CheckIndex(I(s,"table",1),(int)r.Tables.Count);dynamic table=r.Tables[I(s,"table",1)];
     if(kind=="row")collection=table.Rows;else if(kind=="column")collection=table.Columns;else{dynamic target=table;if(s.ContainsKey("cell")){CheckIndex(I(s,"cell"),(int)table.Range.Cells.Count);target=table.Range.Cells[I(s,"cell")];}collection=target.Borders;}
-    foreach(dynamic item in collection)yield return item;yield break;
+    if(kind=="border"){
+     for(int edge=-1;edge>=-8;edge--){
+      object border;
+      try{border=collection[edge];}catch(System.Runtime.InteropServices.COMException){continue;}
+      yield return new KeyValuePair<int,object>(edge,border);
+     }
+    }else{
+     int n=(int)collection.Count;
+     for(int i=1;i<=n;i++){
+      object item;
+      try{item=collection[i];}
+      catch(System.Runtime.InteropServices.COMException){throw new InvalidOperationException("合并表无法按行或列定位。请改用 kind=cell 和 scope.table，按 RowIndex、ColumnIndex 定位物理单元格。");}
+      yield return item;
+     }
+    }
+    yield break;
    }
-   switch(kind){case "table":collection=r.Tables;break;case "cell":CheckIndex(I(s,"table",1),(int)r.Tables.Count);collection=r.Tables[I(s,"table",1)].Range.Cells;break;case "field":collection=r.Fields;break;case "bookmark":collection=r.Bookmarks;break;case "control":collection=r.ContentControls;break;case "footnote":collection=r.Footnotes;break;case "endnote":collection=r.Endnotes;break;case "toc":foreach(dynamic toc in doc.TablesOfContents)if((bool)toc.Range.InRange(r))yield return toc;yield break;case "inline":collection=r.InlineShapes;break;case "shape":try{collection=r.ShapeRange;}catch{yield break;}break;case "equation":collection=r.OMaths;break;case "paragraph":collection=r.Paragraphs;break;case "chart":case "ole":
-    foreach(dynamic x in r.InlineShapes){if(kind=="chart"){bool has=false;try{has=(int)x.HasChart!=0;}catch{}if(has)yield return x.Chart;}else if((int)x.Type==1||(int)x.Type==2)yield return x;}
-    object shapes=null;try{shapes=r.ShapeRange;}catch{}if(shapes!=null)foreach(dynamic x in (IEnumerable)shapes){if(kind=="chart"){bool has=false;try{has=(int)x.HasChart!=0;}catch{}if(has)yield return x.Chart;}else if((int)x.Type==7||(int)x.Type==10)yield return x;}yield break;
+   switch(kind){case "table":collection=r.Tables;break;case "cell":CheckIndex(I(s,"table",1),(int)r.Tables.Count);collection=r.Tables[I(s,"table",1)].Range.Cells;break;case "field":collection=r.Fields;break;case "bookmark":collection=r.Bookmarks;break;case "control":collection=r.ContentControls;break;case "footnote":collection=r.Footnotes;break;case "endnote":collection=r.Endnotes;break;case "toc":foreach(dynamic toc in Indexed(doc.TablesOfContents))if((bool)toc.Range.InRange(r))yield return toc;yield break;case "inline":collection=r.InlineShapes;break;case "shape":try{collection=r.ShapeRange;}catch{yield break;}break;case "equation":collection=r.OMaths;break;case "paragraph":collection=r.Paragraphs;break;case "smartart":
+    foreach(dynamic shape in Indexed(r.InlineShapes)){
+     bool has;try{has=(int)shape.HasSmartArt!=0;}catch{continue;}
+     if(has)yield return shape.SmartArt;
+    }
+    object floating=null;try{floating=r.ShapeRange;}catch{}
+    if(floating!=null)foreach(dynamic shape in Indexed(floating)){
+     bool has;try{has=(int)shape.HasSmartArt!=0;}catch{continue;}
+     if(has)yield return shape.SmartArt;
+    }
+    yield break;
+   case "chart":case "ole":
+    foreach(dynamic x in Indexed(r.InlineShapes)){if(kind=="chart"){bool has=false;try{has=(int)x.HasChart!=0;}catch{}if(has)yield return x.Chart;}else if((int)x.Type==1||(int)x.Type==2)yield return x;}
+    object shapes=null;try{shapes=r.ShapeRange;}catch{}if(shapes!=null)foreach(dynamic x in Indexed(shapes)){if(kind=="chart"){bool has=false;try{has=(int)x.HasChart!=0;}catch{}if(has)yield return x.Chart;}else if((int)x.Type==7||(int)x.Type==10)yield return x;}yield break;
     default:throw new Exception("不支持的对象类型");}
-   foreach(dynamic x in collection)yield return x;
+   foreach(dynamic x in Indexed(collection))yield return x;
   }
   static string ReferenceHash(dynamic doc){using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes((string)doc.Content.Text+"|"+(int)doc.InlineShapes.Count+"|"+(int)doc.Shapes.Count)));}
   internal static object ExportReference(dynamic doc,Dictionary<string,object>a){
@@ -113,13 +210,29 @@ namespace PagePilot {
    // Assign tickets only after a successful enumeration. A partial COM
    // read must not evict usable handles or require two full OPC exports.
    var issued=new Dictionary<string,Ticket>();var rows=new List<object>();int index=0;bool more=false;
-   foreach(dynamic obj in Items(doc,kind,D(a,"scope"))){index++;if(index<start)continue;if(rows.Count>=count){more=true;break;}
+   foreach(object item in Items(doc,kind,D(a,"scope"))){index++;if(index<start)continue;if(rows.Count>=count){more=true;break;}
+    var edge=kind=="border"?(KeyValuePair<int,object>)item:default;
+    dynamic obj=kind=="border"?edge.Value:item;
     var values=new Dictionary<string,object>();var unavailable=new List<string>();
     bool absent=(kind=="header"||kind=="footer")&&!(bool)obj.Exists;
     foreach(string prop in properties[kind]){if(absent&&prop!="Exists"){unavailable.Add(prop);continue;}try{object v=Get(obj,prop);if(v==null||v is string||v is bool||v is IConvertible)values[prop]=v;}catch{unavailable.Add(prop);}}
-    foreach(string prop in new[]{"Name","ID","Type","Range.Start","Range.End","Range.StoryType","Range.Text","Code.Text","Result.Text","TextFrame.TextRange.Text","OLEFormat.ProgID","LinkFormat.SourceFullName","RowIndex","ColumnIndex","NestingLevel"})try{if(absent)continue;object v=Get(obj,prop);if(v is string str&&str.Length>4000)v=str.Substring(0,4000);if(v is string||v is IConvertible)values[prop]=v;}catch{}
+    string[] extra=kind=="cell"?new[]{"Range.Start","Range.End","Range.StoryType","Range.Text","RowIndex","ColumnIndex","NestingLevel"}:
+      kind=="border"||kind=="smartart"?Array.Empty<string>():kind=="row"||kind=="column"||kind=="table"?new[]{"Range.Start","Range.End","Range.StoryType","Range.Text","NestingLevel"}:
+      new[]{"Name","ID","Type","Range.Start","Range.End","Range.StoryType","Range.Text","Code.Text","Result.Text","TextFrame.TextRange.Text","OLEFormat.ProgID","LinkFormat.SourceFullName","RowIndex","ColumnIndex","NestingLevel"};
+    foreach(string prop in extra)try{if(absent)continue;object v=Get(obj,prop);if(v is string str&&str.Length>4000)v=str.Substring(0,4000);if(v is string||v is IConvertible)values[prop]=v;}catch{}
     if(kind=="range"){string content=(string)obj.Text??"";values["text"]=content.Length>16000?content.Substring(0,16000):content;values["textTruncated"]=content.Length>16000;values["start"]=(int)obj.Start;values["end"]=(int)obj.End;}
     if(kind=="chart"){var series=new List<object>();try{int n=(int)obj.SeriesCollection().Count;for(int i=1;i<=n;i++){dynamic ss=obj.SeriesCollection(i);series.Add(new{index=i,name=(string)ss.Name,values=(object)ss.Values,categories=(object)ss.XValues});}values["series"]=series;}catch{unavailable.Add("series");}}
+    if(kind=="smartart")WordFigures.DescribeArt(obj,values);
+    if(kind=="shape"&&D(a,"scope").ContainsKey("style_index")){
+     try{WordFigures.DescribeStyle(obj,I(D(a,"scope"),"style_index"),values);}catch{unavailable.Add("appearance");}
+    }
+    if(kind=="shape"&&(int)obj.Type==20)WordFigures.DescribeDrawing(obj,values);
+    if(kind=="border")values["edge"]=edge.Key;
+    if(kind=="table"){
+     try{values["rows"]=(int)obj.Rows.Count;values["columns"]=(int)obj.Columns.Count;
+      values["physicalCells"]=(int)obj.Range.Cells.Count;values["uniform"]=(bool)obj.Uniform;
+     }catch{unavailable.Add("grid");}
+    }
     if(kind=="cell"){
      try{
       dynamic content=obj.Range.Duplicate;
@@ -166,6 +279,7 @@ namespace PagePilot {
      else if(started&&!recording){doc.Undo(1);rollback=Hash(doc)==before;}
     }catch{}
     tickets.Clear();
+    if(rollback&&ex is WordFigures.StyleException style)return new{status="not_applied",operation,backup,rollbackVerified=true,style=style.Key};
     return new{status=rollback?"not_applied":"recovery_required",operation,error=ex.GetBaseException().Message,backup,rollbackVerified=rollback};
    }
   }
@@ -182,6 +296,7 @@ namespace PagePilot {
    try{
     return edit?Edit(doc,a,preview,hash):Create(doc,a,preview,hash);
    }catch(Exception ex)when(preview){
+    if(ex is WordFigures.StyleException style)return new{status="not_applied",code="OBJECT_INVALID",style=style.Key};
     var message=ex.GetBaseException().Message;
     string code=message.Contains("句柄失效")?"STALE_HANDLE":message.Contains("只读或受保护")?"PROTECTED":"OBJECT_INVALID";
     return new{status="not_applied",code};
@@ -228,6 +343,21 @@ namespace PagePilot {
    }else if(op=="series_set"&&kind=="chart"){
     int i=I(p,"index",1);CheckIndex(i,(int)obj.SeriesCollection().Count+1);var values=p.ContainsKey("values")?p["values"] as ArrayList:null;var cats=p.ContainsKey("categories")?p["categories"] as ArrayList:null;
     if(values==null||cats==null||values.Count==0||values.Count!=cats.Count||values.Count>10000)throw new Exception("需要等长的 values/categories");double[] data=values.Cast<object>().Select(x=>Convert.ToDouble(x,CultureInfo.InvariantCulture)).ToArray();if(data.Any(x=>double.IsNaN(x)||double.IsInfinity(x)))throw new Exception("图表数据必须是有限数值");object[] labels=cats.Cast<object>().Select(x=>(object)Convert.ToString(x)).ToArray();string name=S(p,"name","Series");action=()=>{dynamic series=i>(int)obj.SeriesCollection().Count?obj.SeriesCollection().NewSeries():obj.SeriesCollection(i);series.Name=name;series.Values=data;series.XValues=labels;};
+   }else if(kind=="shape"&&new[]{"vector_style","align","distribute","group","ungroup"}.Contains(op)){
+    object[] targets=null;
+    if(p.ContainsKey("handles")){
+     if(p.ContainsKey("indices")||op=="vector_style"||op=="ungroup")throw new ArgumentException();
+     var group=new List<object>{(object)obj};
+     foreach(string key in (ArrayList)p["handles"]){
+      if(!tickets.TryGetValue(key,out var other)||other.Kind!="shape"||other.Hash!=ticket.Hash||!object.Equals(other.Doc,ticket.Doc))
+       throw new Exception("形状句柄失效，请重新枚举。");
+      group.Add(other.Value);
+     }
+     targets=group.ToArray();
+    }
+    action=WordFigures.Arrange(doc,obj,op,p,targets);
+   }else if(op=="smartart_text"&&kind=="smartart"){
+    action=WordFigures.EditNode(obj,p);
    }else if(op=="series_delete"&&kind=="chart"){int i=I(p,"index");CheckIndex(i,(int)obj.SeriesCollection().Count);action=()=>obj.SeriesCollection(i).Delete();}
    else if((op=="row_add"||op=="column_add")&&kind=="table"){dynamic list=op=="row_add"?obj.Rows:obj.Columns;int before=I(p,"before",(int)list.Count+1);CheckIndex(before,(int)list.Count+1);action=()=>{if(before>(int)list.Count)list.Add();else list.Add(list[before]);};}
    else if(op=="autofit"&&kind=="table"){int behavior=I(p,"behavior",0);if(behavior<0||behavior>2)throw new Exception("behavior: 0 fixed, 1 content, 2 window");action=()=>obj.AutoFitBehavior(behavior);}
@@ -252,11 +382,15 @@ namespace PagePilot {
     case "toc":int upper=I(p,"upper",1),lower=I(p,"lower",9);if(upper<1||lower<upper||lower>9)throw new Exception("目录级别必须在 1..9");action=()=>doc.TablesOfContents.Add(range,UseHeadingStyles:true,UpperHeadingLevel:upper,LowerHeadingLevel:lower,UseOutlineLevels:true);break;
     case "equation":if(text.Length==0)throw new Exception("公式不能为空");action=()=>{int first=(int)range.Start;range.Text=text;range.SetRange(first,first+text.Length);dynamic math=doc.OMaths.Add(range);math.OMaths[1].BuildUp();};break;
     case "textbox":case "shape":int shape=I(p,"type",1);if(shape<1||shape>183)throw new Exception("形状类型超出范围");float width=Number(p,"width",144,1,1584),height=Number(p,"height",72,1,1584),left=Number(p,"left",0,-1584,1584),top=Number(p,"top",0,-1584,1584);action=()=>{dynamic o=kind=="textbox"?doc.Shapes.AddTextbox(1,left,top,width,height,range):doc.Shapes.AddShape(shape,left,top,width,height,range);if(text.Length>0)o.TextFrame.TextRange.Text=text;};break;
+    case "flowchart":case "chart":case "vector":case "smartart":
+     if(!scope.ContainsKey("start")||!scope.ContainsKey("end")||(int)range.Start!=(int)range.End||(int)range.StoryType!=1)
+      throw new Exception("图形需要正文中明确的插入点。");
+     action=WordFigures.Prepare(doc,range,kind,p);break;
     case "picture":string path=System.IO.Path.GetFullPath(S(p,"path"));if(!System.IO.File.Exists(path))throw new Exception("图片不存在");action=()=>range.InlineShapes.AddPicture(path,false,true,range);break;
     case "table":int rows=I(p,"rows",2),cols=I(p,"columns",2);if(rows<1||cols<1||cols>63||rows*cols>10000)throw new Exception("表格尺寸无效");action=()=>doc.Tables.Add(range,rows,cols);break;
     case "section_break":int breakType=I(p,"type",2);if(!new[]{2,3,4,5}.Contains(breakType))throw new Exception("分节符 type: 2 next page, 3 continuous, 4 even, 5 odd");if((int)range.Start!=(int)range.End)throw new Exception("分节符需要折叠范围");action=()=>range.InsertBreak(breakType);break;
     case "page_break":if((int)range.Start!=(int)range.End)throw new Exception("分页符需要折叠范围");action=()=>range.InsertBreak(7);break;
-    case "style":string styleName=S(p,"name");int styleType=I(p,"type",1);if(styleName.Length<1||styleName.Length>253||styleType<1||styleType>4)throw new Exception("样式参数无效");foreach(dynamic st in doc.Styles)if((string)st.NameLocal==styleName)throw new Exception("样式已存在");action=()=>doc.Styles.Add(styleName,styleType);break;
+    case "style":string styleName=S(p,"name");int styleType=I(p,"type",1);if(styleName.Length<1||styleName.Length>253||styleType<1||styleType>4)throw new Exception("样式参数无效");foreach(dynamic st in Indexed(doc.Styles))if((string)st.NameLocal==styleName)throw new Exception("样式已存在");action=()=>doc.Styles.Add(styleName,styleType);break;
     default:throw new Exception("不支持创建类型 "+kind);
    }
    if(preview)return new{status="ready"};

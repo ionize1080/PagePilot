@@ -17,6 +17,8 @@ class WordCorrections {
  static BindingFlags Flags=BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Instance;
  [STAThread]static void Main(string[] args){
   bool live=args.Contains("--qwen-live"),headers=args.Contains("--headers");
+  bool compose=args.Contains("--compose"),merged=args.Contains("--merged"),drawing=args.Contains("--draw");
+  if(compose&&(headers||live&&merged)||drawing&&(!compose||live||merged))throw new ArgumentException();
   var runner=new F.Form{ShowInTaskbar=false,WindowState=F.FormWindowState.Minimized};
   runner.Shown+=async(s,e)=>{
    dynamic word=null,doc=null;object host=null;
@@ -32,6 +34,34 @@ class WordCorrections {
     word=Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));
     word.Visible=false;word.AutomationSecurity=3;word.DisplayAlerts=0;
     doc=word.Documents.Add();doc.SetCompatibilityMode(14);
+    if(drawing){
+     doc.PageSetup.PaperSize=7;
+     doc.PageSetup.TopMargin=doc.PageSetup.LeftMargin=doc.PageSetup.BottomMargin=doc.PageSetup.RightMargin=72f;
+     doc.Content.Text="稿件审校与发布\r编辑团队\r\r审校流程\r\r版面配色与线条\r\r";
+     foreach(int i in new[]{1,2,4,6}){
+      dynamic para=doc.Paragraphs[i];
+      para.Style=doc.Styles[i==1?-63:-2];para.Borders.Enable=0;
+      para.Range.Font.NameAscii="Times New Roman";para.Range.Font.NameFarEast="微软雅黑";
+      para.Range.Font.Size=i==1?19f:15f;para.Range.Font.Color=0;para.Range.Font.Bold=-1;
+      para.Format.SpaceBefore=i==1?0f:9f;para.Format.SpaceAfter=6f;para.Format.KeepWithNext=-1;
+      para.Format.DisableLineHeightGrid=-1;
+     }
+     doc.Paragraphs[3].Format.Alignment=1;
+     foreach(int i in new[]{5,7}){
+      dynamic para=doc.Paragraphs[i];
+      para.Format.SpaceBefore=0f;para.Format.SpaceAfter=0f;para.Format.DisableLineHeightGrid=-1;
+      para.Format.LineSpacingRule=4;para.Format.LineSpacing=2f;para.Range.Font.Size=1f;
+     }
+     doc.RemovePersonalInformation=true;
+     doc.BuiltInDocumentProperties["Author"].Value="PagePilot";
+    }else if(compose&&merged){
+     doc.Content.Text="Synthetic ledger\r";
+     dynamic grid=doc.Tables.Add(doc.Range(0,0),50,5);
+     grid.Cell(1,2).Merge(grid.Cell(1,3));grid.Cell(1,1).Merge(grid.Cell(2,1));
+     grid.Cell(1,1).Range.Text="Group";grid.Cell(1,2).Range.Text="History";
+     grid.Cell(3,2).Range.Text="13";grid.Cell(4,2).Range.Text="17";
+     grid.Cell(49,5).Range.Text="Last";
+    }else if(!compose){
     doc.Content.Text="Proof 77\rA=11.10 B=22.20\rC=33.30 D=44.40\rRepeat P P\rTail\r";
     doc.Content.NoProofing=1;
     int end=(int)doc.Content.End-1;
@@ -59,17 +89,22 @@ class WordCorrections {
      dynamic r=third.Headers[1].Range.Duplicate;r.Collapse(1);
      dynamic grid=doc.Tables.Add(r,1,1);grid.Borders.Enable=1;grid.Cell(1,1).Range.Text="Keep";
     }
-    if(!live)doc.SaveAs2(Path.Combine(qa,"proof.docx"),16);
+    }
+    if(!live)doc.SaveAs2(Path.Combine(qa,"proof.docx"),16,AddToRecentFiles:false);
     word.Selection.SetRange(0,0);
     var type=asm.GetType("PagePilot.Connect");
     host=Activator.CreateInstance(type);type.GetField("App",Flags).SetValue(host,word);
     var control=new F.Control();var hwnd=control.Handle;type.GetField("Dispatcher",Flags).SetValue(host,control);
+    if(compose&&!live){
+     type.GetField("approvalDocument",Flags).SetValue(host,doc);
+     type.GetField("AutoApprove",Flags).SetValue(host,true);
+    }
     type.GetMethod("StartBridge",Flags).Invoke(host,null);
-    var start=new ProcessStartInfo(Path.Combine(dist,"Python","python.exe"),headers?"-u tests/header_lines.py":"-u tests/word_corrections.py"){
+    var start=new ProcessStartInfo(Path.Combine(dist,"Python","python.exe"),compose?"-u tests/word_composition.py"+(merged?" --merged":drawing?" --draw":""):headers?"-u tests/header_lines.py":"-u tests/word_corrections.py"){
       UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Environment.CurrentDirectory};
     if(live){
      start.FileName=Path.Combine(dist,"Browser","electron.exe");
-     start.Arguments="tests/desktop-upgrade.cjs --qwen-live --word-corrections"+(headers?" --headers":"");
+     start.Arguments="tests/desktop-upgrade.cjs --qwen-live --word-corrections"+(headers?" --headers":compose?" --compose":"");
      start.EnvironmentVariables["PAGEPILOT_QA_QWEN"]="qwen3.8-flash";
     }
     foreach(var key in new[]{"PipeName","Token"})
@@ -83,6 +118,12 @@ class WordCorrections {
      if(dialog==null)return;
      var text=Children(dialog).OfType<F.TextBox>().Single().Text;
      ++approvals;
+     if(compose){
+      var allowed=new[]{"word_live_insert_paragraphs","word_live_add_table","pagepilot_table_layout"};
+      if(!live||approvals>3||!text.StartsWith(allowed[approvals-1]+Environment.NewLine)||!Equals(word.ActiveDocument,doc)){dialog.Close();return;}
+      Children(dialog).OfType<F.Button>().First(b=>b.Text=="批准此次操作").PerformClick();
+      return;
+     }
      if(headers){
       bool expected=approvals==1?text.StartsWith("移除页眉段落边框 · 1 处")&&text.Contains("1–2 节")&&text.Contains("下边框"):
         !live&&approvals==2&&text.StartsWith("移除页脚段落边框 · 1 处");
@@ -120,7 +161,35 @@ class WordCorrections {
       if(DateTime.UtcNow>stop){child.Kill();throw new Exception("Word correction test timeout");}
       await Task.Delay(60);
      }
-     if(child.ExitCode!=0||approvals!=(headers?(live?1:2):(live?2:8)))throw new Exception("Word correction test failed; approvals="+approvals);
+     if(child.ExitCode!=0||approvals!=(compose?(live?3:0):headers?(live?1:2):(live?2:8)))throw new Exception("Word correction test failed; approvals="+approvals);
+    }
+    if(compose){
+     string saved=Path.Combine(qa,"proof.docx");
+     if(live){
+      if((bool)doc.Saved)throw new Exception("Unexpected model save");
+      doc.SaveAs2(saved,16,AddToRecentFiles:false);
+     }
+     doc.Close(0);doc=word.Documents.Open(saved,ReadOnly:true,AddToRecentFiles:false);
+     if(drawing){
+      if((int)doc.CompatibilityMode!=14||(int)doc.InlineShapes.Count!=1||(int)doc.Shapes.Count!=2||
+         (int)doc.InlineShapes[1].SmartArt.AllNodes.Count!=4)throw new Exception("Missing drawings");
+      doc.ExportAsFixedFormat(Path.Combine(qa,"word-preview.pdf"),17);
+      Console.WriteLine("PASS native diagram showcase saved and reopened");return;
+     }
+     if((int)doc.CompatibilityMode!=14||(int)doc.Tables.Count!=1)throw new Exception("Document changed");
+     if(live){
+      dynamic t=doc.Tables[1];
+      if(!((string)doc.Content.Text).StartsWith("Review\rAlpha\rBeta\r")||
+         (int)t.Range.Cells.Count!=6||(string)t.Cell(1,1).Range.Text!="Item\r\a"||
+         (string)t.Cell(2,2).Range.Text!="13\r\a"||(string)t.Cell(3,2).Range.Text!="17\r\a"||
+         (int)t.Rows[1].HeadingFormat==0||(int)t.Borders[-1].LineWidth!=12)throw new Exception("Live composition readback");
+      Console.WriteLine("PASS Qwen blank document composition and saved table verification");
+     }else if(merged){
+      if((int)doc.Tables[1].Range.Cells.Count!=248||(int)doc.Tables[1].Rows.Count!=50||
+       !(bool)doc.Tables[1].Cell(49,5).Range.Text.Contains("Last"))throw new Exception("Merged grid changed");
+     }else if((int)doc.InlineShapes.Count!=1||(int)doc.Shapes.Count!=1||
+        !((string)doc.Content.Text).StartsWith("Heading\rOne\rTwo\rThree\r"))throw new Exception("Reopened figure or paragraph mismatch");
+     Console.WriteLine("PASS Word reopened the saved artifact in mode 14");return;
     }
     if(headers){
      if((bool)doc.Saved)throw new Exception("Unexpected save");

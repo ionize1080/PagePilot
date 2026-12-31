@@ -7,6 +7,8 @@
     summary: (session, directory_id = '', cursor = 0) => invoke('summary', { session, directory_id, cursor }),
     context: session => invoke('context', { session }),
     task: session => invoke('task', { session }),
+    offerReferences:(session,workspace_id,input)=>invoke('offerReferences',{session,workspace_id,input}),
+    pulse:(session,workspace_id,step,elapsed,phase)=>invoke('pulse',{session,workspace_id,step,elapsed,phase}),
     artifact: (session,workspace_id,request) => invoke('artifact',{session,workspace_id,request}),
     verifyTask: (session, workspace_id) => invoke('verifyTask', { session, workspace_id }),
     checkpoint: (session, workspace_id, task) => invoke('checkpoint', { session, workspace_id, task }),

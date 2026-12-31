@@ -1,7 +1,10 @@
-# MCP coverage · 0.6.1
+# MCP coverage · 0.6.2
 
-Word exposes 138 tools, including the 120 upstream tools. Workspaces expose 12 tools. See [workspaces and analysis](WORKSPACES.md), [object editing](OBJECT-EDITING.md), the [Word inventory](tool-inventory.json) and the [workspace inventory](workspace-tool-inventory.json).
+Word exposes 141 tools, including the 120 upstream tools. Workspaces expose 12 tools. See [workspaces and analysis](WORKSPACES.md), [object editing](OBJECT-EDITING.md), the [Word inventory](tool-inventory.json) and the [workspace inventory](workspace-tool-inventory.json).
 
+- `pagepilot_table_layout` formats a table with three rules, repeating headers, a diagonal, row splitting controls and a limited set of formulas. `pagepilot_text_layout` sets character indentation, separate East Asian and Latin fonts and a per-section first-page option.
+- `pagepilot_export_pdf` exports to a unique local path. `pagepilot_object_create` accepts native charts, SmartArt, vector canvases and layered flowcharts. Only a new chart's internal data workbook can be populated.
+- The existing live paragraph insertion, table insertion and table formatting tools use host validation, Word readback and nonce-bound receipt recovery. A transport error never authorizes a second write.
 - `pagepilot_selection` reads the current normal selection in its own story, excluding hidden text and field codes. Carets and non-text selections return no text.
 - The managed `search_and_replace` and `track_replace` adapters operate on original plain runs in closed DOCX files. Both preflight and verify the package before replacement. Inspect `skippedParagraphs` for complex matches.
 - `pagepilot_header_lines` inspects paragraph borders in primary, first and even headers or footers and reports the full linked section range.
@@ -16,4 +19,4 @@ Word version, document compatibility mode, protection and per-object COM support
 
 Corrections include exact full-path document binding, cross-reference enum values, image option validation before insertion, and format/story-aware change detection. The new tools use the existing approval path; they cannot alter approval mode.
 
-This is not full Word COM coverage or certification of every upstream behavior. Common embedded PDF/Office payloads can now be extracted for reference reading without activation; OLE internal editing, all chart axis/data-label properties, all OMath function nodes, native document comparison, task-level change attribution and SmartArt are not added. Word 2010 physical-machine validation remains pending. Offline workspace analysis creates independent auditable XLSX copies; it does not replace Excel or automatically verify every number in a report.
+This is not full Word COM coverage or certification of every upstream behavior. Common embedded PDF/Office payloads can now be extracted for reference reading without activation; OLE internal editing, all chart axis/data-label properties, all OMath function nodes, native document comparison, task-level change attribution and arbitrary SmartArt templates remain outside this interface. Word 2010 physical-machine validation remains pending. Offline workspace analysis creates independent auditable XLSX copies; it does not replace Excel or automatically verify every number in a report.

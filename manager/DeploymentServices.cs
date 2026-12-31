@@ -141,9 +141,10 @@ namespace PagePilot.Deployment {
   }
   static void OpenLogs(){var directory=RuntimePaths.Current.LogDirectory;Directory.CreateDirectory(directory);Event("logs.open");Process.Start(new ProcessStartInfo("explorer.exe","\""+directory.TrimEnd('\\')+"\""){UseShellExecute=true});}
   [STAThread]static int Main(string[] args){
-   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);string output=null;
+   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);string output=null;bool silent=Array.Exists(args,arg=>string.Equals(arg,"--silent",StringComparison.OrdinalIgnoreCase));
    try{
     string command="ui",explicitConfig=null;bool force=false,acceptLoss=false,verify=false;
+    if(silent)args=args.Where(arg=>!string.Equals(arg,"--silent",StringComparison.OrdinalIgnoreCase)).ToArray();
     for(int i=0;i<args.Length;i++){
      switch(args[i].ToLowerInvariant()){
       case "--replace-existing":replaceExisting=true;break;
@@ -160,6 +161,7 @@ namespace PagePilot.Deployment {
     RuntimePaths.Reload(explicitConfig);configFile=RuntimePaths.ConfigFile;Event("manager.start","version="+VersionLabel+" command="+command+" scope="+ScopeName+" elevated="+Elevated+" sid="+WindowsIdentity.GetCurrent().User+" os="+Environment.OSVersion);
     using(var process=Process.GetCurrentProcess())Event("environment.manager","bitness="+(Environment.Is64BitProcess?64:32)+" CLR="+Environment.Version+" "+ProcessSecurity(process));
     if(force&&!acceptLoss)throw new Exception("命令行强制关闭需要同时提供 --accept-unsaved-loss，未保存的 Word 修改会丢失。");
+    if(command=="ui"&&silent)command="status";
     if(command=="ui"){RunUi();return 0;}
     string result=null;
     switch(command){
@@ -175,9 +177,9 @@ namespace PagePilot.Deployment {
      default:throw new Exception("支持 ui、enable、disable、rollback、verify、status、doctor、open-logs、export-diagnostics、self-test");
     }
     if(output!=null){Directory.CreateDirectory(Path.GetDirectoryName(output));File.WriteAllText(output,result??"完成",new UTF8Encoding(false));}
-    else if(result!=null&&command!="self-test")MessageBox.Show(result,"PagePilot",MessageBoxButtons.OK,MessageBoxIcon.Information);
+    else if(!silent&&result!=null&&command!="self-test")MessageBox.Show(result,"PagePilot",MessageBoxButtons.OK,MessageBoxIcon.Information);
     Event("manager.completed",command);return 0;
-   }catch(Exception e){Event("manager.failed",e.ToString(),"error");if(output!=null){Directory.CreateDirectory(Path.GetDirectoryName(output));File.WriteAllText(output,e.ToString(),new UTF8Encoding(false));}else MessageBox.Show(e.Message,"PagePilot · 未完成",MessageBoxButtons.OK,MessageBoxIcon.Warning);return 1;}
+   }catch(Exception e){Event("manager.failed",e.ToString(),"error");if(output!=null){Directory.CreateDirectory(Path.GetDirectoryName(output));File.WriteAllText(output,e.ToString(),new UTF8Encoding(false));}else if(!silent)MessageBox.Show(e.Message,"PagePilot · 未完成",MessageBoxButtons.OK,MessageBoxIcon.Warning);return 1;}
   }
   static string Next(string[] args,ref int index){if(++index>=args.Length)throw new Exception("参数缺少值");return args[index];}
  }

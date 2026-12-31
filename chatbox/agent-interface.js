@@ -80,7 +80,7 @@ window.pagepilotInterface=(host,labels)=>{
     #pp-work-text{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:11px}
     #pp-work-text strong{font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
     #pp-work-bar{background:var(--mint)}#agent-load{background:#6384bb}
-    #pp-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:10px 0;margin:5px 0 3px;border-top:1px solid var(--line)}
+    #pp-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:10px 0;margin:5px 0 3px;border-top:1px solid var(--line)}
     #pp-stats>div{display:grid;gap:3px;padding-inline:10px 2px;border-left:1px solid var(--line)}
     #pp-stats>div:first-child{padding-left:0;border:0}
     #pp-stats small{font-size:11px;color:var(--muted)}
@@ -147,7 +147,7 @@ window.pagepilotInterface=(host,labels)=>{
   $('agent-detail').insertAdjacentHTML('afterend',
     '<div id="pp-plan-card" hidden><div id="pp-plan-head"><span>自主规划</span><strong id="pp-plan-ratio"></strong></div><div id="pp-plan-list"></div></div>'+
     '<div id="pp-work" hidden><div id="pp-work-text"><span>子任务完成</span><strong id="pp-finished"></strong></div><div class="track"><span id="pp-work-bar"></span></div></div>'+
-    '<div id="pp-stats" hidden><div><small>累计用量</small><b id="pp-tokens"></b></div><div><small>缓存命中</small><b id="pp-hit"></b></div><div><small>生成文件</small><b id="pp-saved"></b></div></div>');
+    '<div id="pp-stats" hidden><div><small>输入</small><b id="pp-tokens"></b></div><div><small>缓存命中</small><b id="pp-hit"></b></div><div><small>输出</small><b id="pp-output"></b></div><div><small>生成文件</small><b id="pp-saved"></b></div></div>');
   const results=document.createElement('div');
   results.className='pp-results';$('agent-page').append(results);
   results.append($('agent-tabs'),$('agent-list'),$('agent-more'),$('agent-warning'));
@@ -253,8 +253,10 @@ window.pagepilotInterface=(host,labels)=>{
     const sum=k=>stats.reduce((n,g)=>n+(g[k]||0),0),tokens=sum('input')+sum('output'),inputs=sum('cacheInputs'),hits=sum('cacheReads');
     const count=new Set([...(s?.outputs||[]),...(s?.actions||[]).filter(a=>a.status==='saved')].map(a=>a.file_id||a.name)).size;
     $('pp-stats').hidden=!s||(!tokens&&!count);
-    $('pp-tokens').textContent=tokens?fmt(tokens):'—';
-    $('pp-tokens').title=number(tokens)+' tokens · 含主模型、追问、子任务与摘要';
+    $('pp-tokens').textContent=tokens?fmt(sum('input')):'—';
+    $('pp-output').textContent=tokens?fmt(sum('output')):'—';
+    $('pp-output').title=number(sum('output'))+' 输出 tokens';
+    $('pp-tokens').title=number(sum('input'))+' 输入 tokens · 含主模型、追问、子任务与摘要';
     $('pp-hit').textContent=inputs?(100*hits/inputs).toFixed(1)+'%':'—';
     $('pp-hit').title=inputs?'已回报的输入中，读取缓存 '+number(hits)+' / '+number(inputs):'服务商未回报';
     $('pp-saved').textContent=number(count);

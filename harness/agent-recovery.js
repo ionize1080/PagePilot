@@ -28,6 +28,7 @@ const pagepilotRecovery=(()=>{
     const msg=String(error?.message||error);
     const prefix="Error calling tool '"+name+"': ";
     const frame=msg.startsWith(prefix)?msg.slice(prefix.length):msg;
+    if(/^pagepilot_object_(?:edit|create)$/.test(name)&&/^\[PP_NO_COMMIT\] WORD_STYLE@[a-z][a-z_]{0,31}$/.test(frame))return 'STYLE';
     if(name==='word_live_replace_text'){
       const find=/^\[PP_NO_COMMIT\] WORD_(FIND_INPUT|TRACKING)$/.exec(frame);
       if(find)return find[1];
@@ -170,6 +171,18 @@ const pagepilotRecovery=(()=>{
           ARGUMENTS:'原文为空、参数无效或替换前后相同',PROTECTED:'文档受保护'};
         if(detail[code])return {type,message:detail[code]+'，未写入。',next:'重新核对来源、范围及文档状态，保留保护和修订。先完成其他独立部分。'};
       }
+      if(code==='STYLE')return {type:'input',message:'此对象不支持样式属性 '+message.split('@').at(-1)+'，未提交。',next:'核对 schema.drawing.style 和当前对象，只对支持的属性重拟操作。'};
+      if(['INVALID','UNSUPPORTED'].includes(code)){
+        const reason={
+          word_live_insert_paragraphs:'明确目标段落序号（从 0 开始）或唯一目标文字。每项一段，表格内请使用单元格工具。',
+          word_live_add_table:'检查 rows、cols 和二维 data 的大小，position 用 end、start 或表格外的字符偏移。autofit 用 window、content 或 fixed。',
+          word_live_format_table:'重新读取表格，核对从 1 开始的表号、行列及样式。合并表避免指定整列宽度。',
+          pagepilot_table_layout:'核对物理单元格、标题行数和公式目标。公式只写入空单元格。',
+          pagepilot_text_layout:'检查正文段落序号、表格和分节范围，分别设置中西文字体。',
+          pagepilot_export_pdf:'导出失败，请检查数据目录的写权限及 Word PDF 支持。'
+        }[name];
+        if(reason)return {type:'input',message:'未写入。'+reason,next:'核对目标，继续可独立处理的部分。'};
+      }
       const header=name==='pagepilot_remove_header_lines';
       const object=name==='pagepilot_object_edit'||name==='pagepilot_object_create';
       const reason={
@@ -242,14 +255,17 @@ const pagepilotRecovery=(()=>{
         if(tails.includes(tail))return halt('后续输出与先前内容重复，已暂停以避免重复生成。');
         tails=[...tails.slice(-7),tail];empty=0;
         record('length','continue');
-        return {next:'Continue exactly where the last response ended. Do not repeat any text, already applied actions or unconfirmed writes. If the answer would be very long, save verified sections and assemble them using the available local tools.'};
+        return {next:'Continue exactly where the last response ended. Do not repeat any text, already applied actions or unconfirmed writes. Use one short section at a time. Save verified sections and assemble them using local tools. For complex work checkpoint each subtotal or section before proceeding.'};
       }
       if(unpaired||(!body&&!media&&(measured||['length','error','tool-calls'].includes(reason)))){
         if(++empty>2)return halt('连续未收到可用正文或完整工具回执。已保留进度。');
         record('incomplete','redirect');
         return {drop:true,next:unpaired?
           'The previous tool exchange was incomplete. Its result is not verified. Inspect existing receipts with agent_memory index. Never resend edits or assume success. Use a smaller, valid read-only call or a different method.':
-          'The previous step produced no usable answer. Try a smaller read-only operation, inspect your saved progress or give a concise verified answer. Avoid repeating the previous request. No edits may be replayed.'};
+          'The previous step produced no usable answer. Work on ONE small unit now, not a full plan. '+
+          (empty===1?'Make one short read-only call or checkpoint ONE verified subtotal in memory. For linear diagrams use pagepilot_object_create flowchart with labels instead of calculating coordinates. ':
+          'Give a concise partial result based on available evidence and identify the unresolved step. ')+
+          'Avoid repeating the previous request. No edits may be replayed.'};
       }
       const unfinished=s.jobs.filter(j=>j.status!=='done');
       const openPlan=(s.planItems||[]).filter(p=>p.status==='pending'||p.status==='in_progress');

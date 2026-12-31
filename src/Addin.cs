@@ -260,7 +260,12 @@ namespace PagePilot {
   private bool ConfirmAutomatic(){float dpi=WordWindows.Dpi(WordWindows.Handle(App.ActiveWindow));using(var form=new Form{Text="PagePilot · 确认自动批准",Width=(int)(560*dpi),Height=(int)(290*dpi),Font=new System.Drawing.Font("Microsoft YaHei UI",10),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
    form.Controls.Add(new Label{Dock=DockStyle.Fill,Padding=new Padding((int)(24*dpi)),Text="启用后，AI 可直接修改当前文档的文字、格式、表格和结构，无需逐项批准。操作前会保存备份。\n\n仅对当前文档、本次 Word 会话有效。切换文档或重启会恢复手动批准。\n\n确认启用自动批准？"});
    var bar=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=(int)(56*dpi),Padding=new Padding((int)(8*dpi)),FlowDirection=FlowDirection.RightToLeft};
-   var yes=new Button{Text="启用自动批准",DialogResult=DialogResult.Yes,Width=(int)(140*dpi),Height=(int)(32*dpi)};var no=new Button{Text="保持手动",DialogResult=DialogResult.No,Width=(int)(110*dpi),Height=(int)(32*dpi)};bar.Controls.Add(yes);bar.Controls.Add(no);form.Controls.Add(bar);form.AcceptButton=no;form.CancelButton=no;form.Shown+=(s,e)=>{Native.SetForegroundWindow(form.Handle);no.Focus();};return form.ShowDialog(new Win32Owner(WordWindows.Handle(App.ActiveWindow)))==DialogResult.Yes;
+   var yes=new Button{Text="启用自动批准",DialogResult=DialogResult.Yes,Width=(int)(140*dpi),Height=(int)(32*dpi)};var no=new Button{Text="保持手动",DialogResult=DialogResult.No,Width=(int)(110*dpi),Height=(int)(32*dpi)};bar.Controls.Add(yes);bar.Controls.Add(no);form.Controls.Add(bar);form.AcceptButton=no;form.CancelButton=no;form.Shown+=(s,e)=>{
+    var area=Screen.FromHandle(WordWindows.Handle(App.ActiveWindow)).WorkingArea;
+    form.Left=area.Left+Math.Max(0,(area.Width-form.Width)/2);
+    form.Top=area.Top+Math.Max(0,(area.Height-form.Height)/2);
+    form.BringToFront();Native.SetForegroundWindow(form.Handle);no.Focus();
+   };return form.ShowDialog(new Win32Owner(WordWindows.Handle(App.ActiveWindow)))==DialogResult.Yes;
   }}
   private static string ApprovalText(string name,string args){
    if(name=="pagepilot_remove_header_lines"){

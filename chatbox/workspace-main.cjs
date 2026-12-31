@@ -309,7 +309,7 @@ class WorkspaceStore {
     siblings.splice(position, 0, ...moving); siblings.forEach((e, i) => e.order = i + 1);
     this.save(data); return { moved: moving.length };
   }
-  add(session, paths, destination = '') {
+  add(session, paths, destination = '', filesOnly = false) {
     if (!Array.isArray(paths) || paths.length > 100) throw Error('每次最多添加 100 个文件');
     const data = this.get(session), errors = [], added = [];
     const parent = this.parent(data, destination);
@@ -322,7 +322,7 @@ class WorkspaceStore {
           const parent = path.dirname(check); if (parent === check) break; check = parent;
         }
         const full = fs.realpathSync.native(input), stat = fs.statSync(full);
-        if (!stat.isDirectory() && !stat.isFile()) throw Error('不是普通文件');
+        if ((!stat.isDirectory() || filesOnly) && !stat.isFile()) throw Error('不是普通文件');
         if (stat.isFile() && !isSupportedFilename(full)) throw Error('不支持此文件格式');
         if (stat.isFile() && stat.size > preferences(this.folder).maxFileMB * 1024 * 1024) throw Error('超过文件大小上限，可在首选项修改');
         let source = data.sources.find(s => s.path.toLowerCase() === full.toLowerCase() && (s.parent || '') === parent);
@@ -397,6 +397,43 @@ class WorkspaceStore {
     return { ...result, collections: data.collections, sourceCount: data.sources.length + this.outputCount(data) };
   }
 }
+// Only direct user input enters this helper. No stat, globbing or ambient
+// directory access before the user confirms the literal files in a native UI.
+function referencePaths(input){
+  if(typeof input!=='string'||input.length>65536)return [];
+  const paths=new Map();
+  const re=/(?:^|[^a-zA-Z0-9_:/\\])([a-zA-Z]:[\\/][^<>:"|?*\r\n\t，。；、“”【】（）\x60]{1,480}?\.[a-zA-Z0-9]{1,10})(?=$|[\s，。；、：！？“”【】（）\x60"',;)\]]|[\u3400-\u9fff])/gu;
+  for(const match of input.replace(/\x60{3}[\s\S]*?\x60{3}/g,'').matchAll(re)){
+    const raw=match[1];
+    if(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(raw)||
+       raw.split(/[\\/]/).slice(1).some(s=>!s||/[. ]$/.test(s)||/^(con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(s)))continue;
+    const file=path.win32.normalize(raw);
+    if(isSupportedFilename(file))paths.set(file.toLowerCase(),file);
+  }
+  return paths.size>6?[]:[...paths.values()];
+}
+async function offerReferences(store,dialog,win,{session,workspace_id,input},timeout=30000){
+  const data=store.get(session);
+  if(data.id!==workspace_id)throw Error('工作区已变化');
+  const paths=referencePaths(input).filter(file=>!data.sources.some(src=>{
+    const dest=file.toLowerCase(),source=src.path.toLowerCase();
+    return source===dest||src.kind==='folder'&&dest.startsWith(source.replace(/[\\/]$/,'')+'\\');
+  }));
+  if(!paths.length)return {status:'none'};
+  const cancel=new AbortController();
+  let timer,answer;
+  try{
+    const expired=new Promise(resolve=>{timer=setTimeout(()=>{cancel.abort();resolve({response:1});},timeout);});
+    answer=await Promise.race([expired,dialog.showMessageBox(win,{type:'question',title:'PagePilot',
+      message:'将以下文件添加到当前工作区？',detail:paths.join('\n')+'\n\n模型可按需读取文件内容。',
+      buttons:['添加文件','跳过'],defaultId:1,cancelId:1,noLink:true,signal:cancel.signal})]);
+  }finally{clearTimeout(timer);}
+  if(cancel.signal.aborted||answer?.response!==0||win.isDestroyed()||store.get(session).id!==workspace_id)
+    return {status:'skipped'};
+  const result=store.add(session,paths,'',true);
+  return {status:result.errors.length?'unavailable':'added',added:result.added.length};
+}
+
 function install({ ipcMain, dialog, primary, folder, root }) {
   const store = new WorkspaceStore(folder, root);
   ipcMain.handle('pagepilot:workspace', async (event, action, args = {}) => {
@@ -404,6 +441,13 @@ function install({ ipcMain, dialog, primary, folder, root }) {
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || !event.senderFrame.url.startsWith('file:')) throw Error('Invalid sender');
     const session = args.session;
     if (action === 'workers') return store.workers(args.count);
+    if (action === 'offerReferences') return offerReferences(store,dialog,win,args);
+    if (action === 'pulse') {
+      if(store.get(session).id!==args.workspace_id||!Number.isSafeInteger(args.step)||!Number.isSafeInteger(args.elapsed))return;
+      log('model.wait','step='+args.step+' elapsed_s='+args.elapsed+' phase='+
+        (['tool','reasoning','response','waiting'].includes(args.phase)?args.phase:'waiting'));
+      return;
+    }
     if (action === 'task') return store.task(session);
     if (action === 'artifact') {
       const id=store.get(session).id;
@@ -467,4 +511,4 @@ function install({ ipcMain, dialog, primary, folder, root }) {
   });
   return store;
 }
-module.exports = { install, WorkspaceStore, preferences, savePreferences, extensions };
+module.exports = { install, WorkspaceStore, preferences, savePreferences, extensions,referencePaths,offerReferences };

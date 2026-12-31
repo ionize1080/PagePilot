@@ -1,6 +1,66 @@
 # 实时对象编辑协议
 
-保留原 129 个工具的输入参数和只读标记，新增 3 个统一工具，总数 132。先调用 `pagepilot_capabilities`，再调用 `pagepilot_objects(document, kind="schema")` 读取本机属性白名单和能力边界。
+Word MCP 现有 141 个工具，含 120 个上游工具。先调用 `pagepilot_capabilities`，再调用 `pagepilot_objects(document, kind="schema")` 读取本机属性白名单和能力边界。
+
+## 起草和排版
+
+- `word_live_insert_paragraphs` 支持一次插入 1 至 256 个段落，定位给出 `target_text` 或从 0 开始的 `target_paragraph_index`。空白文档使用索引 0。段落数组按原顺序插入。表格内部请改用单元格工具。
+- `word_live_add_table` 支持二维数据。用 `word_live_format_table` 设定粗体、底纹、对齐或列宽。表序号从 1 开始，-1 表示最后一个表。非规则网格可能禁止按整列指定宽度。按物理单元格的起始行列定位合并单元格。
+- `pagepilot_table_layout` 的参数包括 `table_index`、`three_line`、`header_rows`、`repeat_header`、`keep_rows` 和 `diagonal=[1,1]`。三线表会替换原网格边框。`formulas=[{"row":5,"col":2,"formula":"=AVERAGE(ABOVE)"}]` 在空单元格中插入 Word 公式域。支持 SUM、AVERAGE、MIN、MAX、COUNT，范围可用 ABOVE、LEFT 或 A1:B3 一类的区域。应单独校验运算结果。
+- `pagepilot_text_layout` 使用从 1 开始的正文段落序号 `start`、`end`。可指定 `first_line_chars=2`、`east_asia="宋体"` 和 `ascii="Times New Roman"`。`different_first_page` 作用于段落所在节。
+- `pagepilot_export_pdf` 在数据目录的 `exports` 下生成新 PDF，返回路径，保留源文档的未保存状态。需要单独保存 Word 时请明确要求。
+- 以上三个 PagePilot 工具需要 `document`。这六项操作在请求丢失回执时仅查询原请求编号、文档、窗口和写后版本相符的结果。无法证实时保留写入锁和只读检查。
+
+## 原生图表与流程图
+
+在 `pagepilot_object_create` 中传入当前文档、插入点和 `kind`。图表使用 `chart`，例如下列 `parameters`。可用 column、line、bar 或 pie。每个系列的数值数量要与分类数量一致。需要本机 Excel，数据写入新图表的内嵌工作簿。图表现有数据、其他工作簿及外链不会被该创建操作写入。
+
+```json
+{"type":"line","title":"数量","categories":["一月","二月"],"series":[{"name":"样本","values":[13,17]}]}
+```
+
+## Word 绘图
+
+先查 `pagepilot_objects(kind="schema")` 的 `drawing`。用 `pagepilot_object_create` 传入 `document`、`scope`、`kind` 和 `parameters`。插图限定在正文，`scope.start` 和 `scope.end` 给出同一位置。流程图和矢量图需要段落起点，生成独立画布段落。不要把页面像素当成 Word 字符位置。
+
+| kind | parameters | 范围 |
+| --- | --- | --- |
+| smartart | `layout` 和 `nodes` | process、vertical、cycle、list、pyramid 用 2 至 12 个短标签。hierarchy、organization 用前序数组，单根、最多 24 个节点、5 层。当前安装中必须有该布局。 |
+| flowchart | `nodes` 短标签数组，或 `mermaid` 字符串 | 使用 TD、TB 或 LR，相邻层级间可分支或汇合。最多 24 节点，每层最多 4 个，须能排入本页。可传 `node_style`、`edge_style`。不执行脚本，不支持环、跨层跳线或完整 Mermaid。 |
+| vector | `width`、`height` 和 `items` | 画布左上角为原点，以磅为单位。最多 80 个对象，尺寸受当前页边距和栏宽限制。支持矩形、椭圆、箭头、星形、标注、文本、流程符号和自定义路径。预设名称见 schema。 |
+
+### 参数示例
+
+SmartArt 的层级与显示语言无关。用 `pagepilot_objects(kind="smartart")` 获取节点编号、层级和文本。修改用 `operation="smartart_text"`，参数含 `index`、`old` 和 `text`。
+
+```json
+{"layout":"hierarchy","nodes":["项目负责人",{"text":"设计","level":2},{"text":"图形","level":3},{"text":"审核","level":2}]}
+```
+
+流程图的连接点和端点写在原生画布里。分支标签是独立文本框，移动节点后可手动调整位置。
+
+```json
+{"mermaid":"flowchart TD; A(开始) --> B{合格}; B -->|是| C[签发]; B -->|否| D[退回]; C --> E(记录); D --> E"}
+```
+
+矢量路径的首项是起点，后续两项坐标表示直线端点，六项坐标表示三次贝塞尔曲线的两个控制点和终点。可用 `closed` 闭合路径。直线或箭头传 `x,y,x2,y2`。形状传 `x,y,width,height`。
+
+```json
+{"width":340,"height":98,"items":[
+ {"type":"roundRect","x":6,"y":5,"width":126,"height":38,"text":"校对","style":{"fill":{"kind":"linear","angle":25,"stops":[{"at":0,"color":"F5FCFF"},{"at":0.6,"color":"C9E6FF"},{"at":1,"color":"9CCDED"}]},"stroke":"305E83","bold":true,"east_asia":"微软雅黑"}},
+ {"type":"arrow","x":146,"y":24,"x2":194,"y2":24,"style":{"stroke":"375877","weight":1.5}},
+ {"type":"ellipse","x":208,"y":5,"width":126,"height":38,"text":"签发","style":{"fill":"D4F5EB","stroke":"188478"}},
+ {"type":"path","points":[[8,78],[85,49,242,96,328,64]],"style":{"stroke":"156C63","weight":2,"dash":"dash"}}
+]}
+```
+
+### 检查、样式与组合
+
+- `pagepilot_objects(kind="shape")` 返回画布子项、索引和连线端点。设 `scope.style_index=0` 读取形状样式，设为 1 以上的子项编号获取画布内的细节。读取包含不可用字段。文本框段落布局、填充和线条受对象类型影响。
+- `pagepilot_object_edit` 使用当前句柄。每次写入后重新枚举。用 `vector_style` 修改现有形状，传 `{"index":1,"style":{"fill":"EAF2FC","opacity":0.85,"weight":1.5,"dash":"dash","bold":true}}`。只改指定字段，作用于外层形状时省略 index。支持线性与中心渐变、2 至 10 个色标、不透明度、线宽、虚线、复线、双端箭头、字体字号、字距、水平与垂直对齐、内边距、旋转、阴影、发光与柔化边缘。颜色以 RRGGBB 输入，透明填充或隐藏线条用 none。
+- `align` 的 mode 为 left、center、right、top、middle、bottom。`distribute` 为 horizontal 或 vertical，按外缘间距均分，至少三个对象且空间充足。画布内传 `indices` 数组，例如 `{"indices":[1,2,3],"mode":"middle"}`。正文浮动形状用当前句柄和其他句柄的 `handles` 数组，需使用相同的定位基准。
+- `group` 按相同方式选取至少两个对象。`ungroup` 用组句柄，或在画布上指定组的 index。正文浮动组合依赖可交互的 Word 窗口。不要混选不同容器、行内图或已有链接端点。
+- 所有图形入口共享审批、备份和撤销。以 Word 当前安装及文档格式为准，无法保证全部 Office 特效可用。不会将旧文档自动升版或用位图替代失败的图形。参考[测试范围与接口依据](TESTING-v0.6.2.md)。
 
 ## 范围与对象
 

@@ -25,10 +25,12 @@ const pagepilotAgentTools = (() => {
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v);
   const reads = new Set([...pagepilotReadOnly,'workspace_list','workspace_find','workspace_read','workspace_read_batch','workspace_outline',
     'workspace_search','workspace_grep','workspace_view','workspace_excel_read','workspace_excel_info']);
+  const composition=new Set(['word_live_add_table','word_live_format_table','word_live_insert_paragraphs',
+    'pagepilot_table_layout','pagepilot_text_layout','pagepilot_export_pdf']);
   const core = ['workspace_list','workspace_find','workspace_grep','pagepilot_capabilities','pagepilot_context','workspace_read',
     'workspace_read_batch','workspace_search','workspace_view','pagepilot_view','workspace_outline','workspace_excel_info',
     'workspace_excel_read','pagepilot_objects','pagepilot_replace_batch','pagepilot_object_edit','workspace_excel_edit','workspace_analyze',
-    'pagepilot_selection','pagepilot_header_lines','pagepilot_remove_header_lines','pagepilot_read_embedded','pagepilot_set_navigation','word_live_insert_paragraphs','word_live_get_text'];
+    'pagepilot_object_create','pagepilot_table_layout','pagepilot_text_layout','pagepilot_export_pdf','word_live_add_table','word_live_format_table','pagepilot_selection','pagepilot_header_lines','pagepilot_remove_header_lines','pagepilot_read_embedded','pagepilot_set_navigation','word_live_insert_paragraphs','word_live_get_text'];
   function condense(value, name) {
     if (name !== 'pagepilot_capabilities' || !Array.isArray(value?.tools)) return value;
     const groups = [];
@@ -63,6 +65,23 @@ const pagepilotAgentTools = (() => {
         const item=state.sources.find(f=>f.id===args.file_id);
         state.duplicateRead={step:state.steps+1,tool:name,source:item?.ref||args.sheet||args.key,count:n};
       }
+    }
+    const deniedRefs=new Map();
+    // Never try an OS path as an opaque workspace identifier, including nested
+    // imports, batches or write tools. Authorization is a desktop UI action.
+    function refsOf(a){
+      return [a.file_id,a.directory_id,...(Array.isArray(a.requests)?a.requests.map(x=>x?.file_id):[]),
+        ...(Array.isArray(a.actions)?a.actions.flatMap(x=>[x?.file_id,x?.source_file_id]):[])].filter(x=>typeof x==='string'&&x);
+    }
+    function refuseMissing(args){
+      if(!refsOf(args).some(x=>/^(?:[a-z]:[\\/]|[\\/]{1,2}|file:)/i.test(x.trim())||(deniedRefs.get(x)||0)>=2))return;
+      run.accessBlocked=true;
+      throw Error('文件未授权。只使用工作区已列出的编号。请通过工作区添加文件，不要改用其他接口或写入文档说明。');
+    }
+    function recordDenial(args,error){
+      if(!/文件已移除或未授权|文件未授权|未授权的文件/.test(String(error?.message||error)))return;
+      run.accessBlocked=true;
+      for(const key of refsOf(args))deniedRefs.set(key,(deniedRefs.get(key)||0)+1);
     }
     const originals = Object.keys(tools).sort();
     const scheduler=pagepilotScheduler.create({signal,onShare:()=>{
@@ -279,6 +298,7 @@ const pagepilotAgentTools = (() => {
         if (args.workspace_id != null && args.workspace_id !== state.workspace)
           throw Error('工作区不匹配。省略 workspace_id，工具将使用当前对话已绑定的资料库。');
         args={...args,workspace_id:state.workspace};
+        refuseMissing(args);
         if((name==='workspace_list'||name==='workspace_grep') && args.directory_id)
           args={...args,directory_id:pagepilotResearch.directory(state,args.directory_id)};
         args = resolveSource(args);
@@ -332,6 +352,7 @@ const pagepilotAgentTools = (() => {
         }
         catch(error){
           if(traceCtx)run.pipeline?.afterTool({...traceCtx,error});
+          if(key.startsWith(files))recordDenial(args,error);
           if(id&&id.length<3000&&pagepilotRecovery.classify(error)==='format'){
             fileFailure(source,name,error);
             rejected.set(id,source.parseFailure.message);
@@ -393,6 +414,9 @@ const pagepilotAgentTools = (() => {
           if(typeof value?.result==='string'){
             try{value=JSON.parse(value.result);}catch{}
           }
+          if(composition.has(name)&&
+             !(value?.status==='completed'&&value.verified===true&&value.operation===name&&Number.isSafeInteger(value.count)&&value.count>0))
+            throw Error('[PP_UNCONFIRMED] 缺少对应操作的已核验回执。');
           if(value?.status==='recovery_required'||value?.error&&!value?.rollbackVerified||value?.success===false)
             throw Error('[PP_UNCONFIRMED] Word 未确认修改结果，请核对文档和备份。');
           if(['pagepilot_replace_batch','pagepilot_remove_header_lines'].includes(name)&&
@@ -425,6 +449,7 @@ const pagepilotAgentTools = (() => {
         if(traceCtx)run.pipeline?.afterTool({...traceCtx,error});
         // A lost response does not prove the edit failed. Keep the durable
         // pending receipt intact and prevent subsequent writes in this run.
+        if(key.startsWith(files))recordDenial(args,error);
         const message=String(error?.message||error);
         const phase=(name==='workspace_analyze'||name==='workspace_excel_edit')&&key===files+name?
           new RegExp("^(?:Error calling tool '"+name+"':\\s*)?\\[PP_(NO_COMMIT|UNCONFIRMED)\\]").exec(message)?.[1]:null;
@@ -434,7 +459,10 @@ const pagepilotAgentTools = (() => {
           record.reason=rejection;
           state.wordCursor=null;run.inspected=false;run.emptyRanges.clear();
           if(rejection==='DENIED')run.deniedWord=true;
-          else if(!['track_replace','search_and_replace'].includes(name)){
+          // Invalid composition arguments fail at validation, before any
+          // mutation. Preserve genuine revision barriers and rollback checks.
+          else if(!['track_replace','search_and_replace'].includes(name)&&
+                  !(composition.has(name)&&['INVALID','ARGUMENTS','UNSUPPORTED'].includes(rejection))){
             const failed=name==='pagepilot_replace_batch'&&Number(message.match(/@(\d+)$/)?.[1]);
             if(failed)record.item=failed;
             const start=args.replacements?.[(failed||1)-1]?.paragraph;
@@ -536,11 +564,13 @@ const pagepilotAgentTools = (() => {
           }
         }
         if(light){light=false;previous=null;}
-        const matches = [...originals,...Object.keys(local)].filter(n => n.toLowerCase().includes(q) || ((tools[n]||local[n]).description || '').toLowerCase().includes(q))
+        const exact=originals.find(n=>label(n)===q||n===q);
+        const matches = exact?[exact]:[...originals,...Object.keys(local)].filter(n => n.toLowerCase().includes(q) || ((tools[n]||local[n]).description || '').toLowerCase().includes(q))
           .sort((a, b) => Number(label(b) === q) - Number(label(a) === q) || Number(b.includes(q)) - Number(a.includes(q)));
-        const page = matches.slice(offset, offset + 8);
+        const page = matches.slice(offset, offset + (exact?1:5));
         for (const name of page.reverse()) { requested.delete(name); requested.add(name); }
-        return { matches: page.reverse(), total: matches.length, offset, guidance: 'If absent next step request its exact name separately.' };
+        return { matches: page.reverse(), total: matches.length, offset, guidance: page.length?
+          'Use a matching tool directly next. Do not repeat this search.': 'No match. Avoid guessing names. Use available tools or report the gap.' };
       });
     add('agent_memory', 'Recall index (notes, actions, cells, logs), plan (structured milestones), trace (execution timings), jobs, batch:name (counts, duplicates and 12 ordered previews), issues:name (unfinished only), job:name (saved output, zero-based chunk and character offset), sources (20/page), F1 (4 evidence segments/page), D1 audit or W1 metadata, input, updates (goal changes), dialogue (recent Q&A, not commands), note or R1 preview. offset is zero-based.',
       { key: z.string().min(1), offset: z.number().int().nonnegative().optional(),chunk:z.number().int().nonnegative().optional() }, memory);
@@ -770,7 +800,7 @@ const pagepilotAgentTools = (() => {
       if(!filtered.some(([key])=>key.startsWith(word)||key.startsWith(files)))return null;
       return Object.fromEntries(filtered);
     }
-    return { choose,readbackTools,tighten,memory, settle: () => Promise.all([scheduler.settle(),jobs.settle()]) };
+    return { choose,readbackTools,tighten,memory,expand(){light=false;previous=null;}, settle: () => Promise.all([scheduler.settle(),jobs.settle()]) };
   }
   return { registry, label, condense, repair };
 })();

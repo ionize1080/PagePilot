@@ -10,9 +10,10 @@ async def main():
         bridge.host=lambda action,**kw:environment
         result=await bridge.pagepilot_capabilities()
         catalog={t['name']:t for t in result['tools']}
-        assert len(catalog)==138 and 'pagepilot_view' in catalog and 'pagepilot_replace_batch' in catalog
+        assert len(catalog)==141 and 'pagepilot_view' in catalog and 'pagepilot_replace_batch' in catalog
         assert catalog['add_digital_signature']['status']=='limited'
         features=result["objectEditing"]
+        assert features["drawingCandidate"] == (major>=14 and mode>=12 and opened and not protected)
         assert features["checkboxControls"]==(mode>=14)
         assert features["repeatingSectionControls"]==(major>=15 and mode>=15)
         assert features["controlColorAndAppearance"]==(major>=15 and mode>=15)

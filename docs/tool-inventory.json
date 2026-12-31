@@ -4193,6 +4193,168 @@
     "source": "PagePilot"
   },
   {
+    "name": "pagepilot_table_layout",
+    "description": "Format a Word table including merged cells. 1-based. three_line replaces the grid with 1.5/0.75/1.5 pt rules. header_rows=1..16. repeat_header repeats those rows across pages. keep_rows prevents splitting rows. diagonal=[row,col] draws down-right. formulas=[{row,col,formula:\"=AVERAGE(ABOVE)\"}] only in empty cells. SUM/AVERAGE/COUNT/MIN/MAX with ABOVE, LEFT or A1:B4. Read back with pagepilot_objects kind=cell. Does not save.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "table_index": {
+          "default": 1,
+          "type": "integer"
+        },
+        "header_rows": {
+          "default": 1,
+          "type": "integer"
+        },
+        "three_line": {
+          "default": false,
+          "type": "boolean"
+        },
+        "repeat_header": {
+          "default": false,
+          "type": "boolean"
+        },
+        "keep_rows": {
+          "default": false,
+          "type": "boolean"
+        },
+        "diagonal": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "formulas": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "type": "object"
+    },
+    "readOnly": false,
+    "source": "PagePilot"
+  },
+  {
+    "name": "pagepilot_text_layout",
+    "description": "Word paragraph layout. Inclusive 1-based paragraph indices, end defaults to start. Up to 500 paragraphs outside tables. first_line_chars=2 for two Chinese characters, east_asia and ascii are independent font names. different_first_page changes the enclosing section only. Does not save.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "first_line_chars": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "east_asia": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ascii": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "different_first_page": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "document",
+        "start"
+      ],
+      "type": "object"
+    },
+    "readOnly": false,
+    "source": "PagePilot"
+  },
+  {
+    "name": "pagepilot_export_pdf",
+    "description": "Export the active document to a unique PDF in PagePilot exports, excluding review markup. Requires approval. Returns path after checking PDF. Never overwrites files or saves the source.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "type": "object"
+    },
+    "readOnly": false,
+    "source": "PagePilot"
+  },
+  {
     "name": "pagepilot_apply_hierarchy",
     "description": "Apply Word outline levels and optionally a native multilevel numbered list. Mutates document. Each heading: {paragraph:1-based index,level:1..9}. Existing literal numbers are NOT removed; inspect before adding numbering.",
     "inputSchema": {
@@ -4365,7 +4527,7 @@
   },
   {
     "name": "pagepilot_objects",
-    "description": "document MUST be the exact document.path from pagepilot_context (full path, not document.name). Read schema FIRST for exact properties, operations and version limits. Enumerate live objects with expiring handles. kind: schema, stories, range, section, header, footer, table, cell, row, column, border, field, bookmark, control, footnote, endnote, toc, inline, shape, chart, ole, equation, paragraph, style. scope: area main/header/footer/story/shape/page; section, type (header 1 primary/2 first/3 even), chain, index, table, cell (1-based); start/end are absolute offsets within that story. count<=200. For merged tables use cell (physical cells with innerStart/innerEnd excluding the cell mark). Paragraphs include borderTop/borderBottom. Re-inspect after every edit. No OLE activation.",
+    "description": "document MUST be the exact document.path from pagepilot_context (full path, not document.name). Read schema FIRST for exact properties, operations and version limits. Enumerate live objects with expiring handles. kind: schema, stories, range, section, header, footer, table, cell, row, column, border, field, bookmark, control, footnote, endnote, toc, inline, shape, chart, smartart, ole, equation, paragraph, style. Inspect a flowchart/vector via shape, including canvas items and connector endpoints. For detailed style use scope.style_index=0 for shape or 1-based canvas item. scope: area main/header/footer/story/shape/page; section, type (header 1 primary/2 first/3 even), chain, index, table, cell (1-based); start/end are absolute offsets within that story. count<=200. For merged tables use cell (physical cells with innerStart/innerEnd excluding the cell mark). Paragraphs include borderTop/borderBottom. Re-inspect after every edit. No OLE activation.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4400,7 +4562,7 @@
   },
   {
     "name": "pagepilot_object_edit",
-    "description": "document MUST be the exact document.path from pagepilot_context. Edit an inspected live object. Read pagepilot_objects(kind=schema) first. set uses sparse exact Word property paths; text requires parameters.text and a range avoiding fields and inline objects. Other operations: delete, update, unlink, build_up, linearize, equation_text(text), split_cell(rows,columns), merge_cell(other_handle), tab_add(position,alignment,leader), tab_clear, dropdown_add(text,value), dropdown_delete/select(index), convert_inline/float, replace_image(path; inline or floating picture), series_set(index,name,values,categories), series_delete(index), row_add/column_add(before=1-based insertion index or omit to append; table handle), autofit(behavior 0 fixed/1 content/2 window; table), columns_set(count 1..12; section). row/column/border enumerate using scope.table, optional scope.cell for cell borders. Rejects stale handles before writing. Backup and undo; check returned status (completed/not_applied/recovery_required), not merely transport success.",
+    "description": "document MUST be the exact document.path from pagepilot_context. Edit an inspected live object. Read pagepilot_objects(kind=schema) first. set uses sparse exact Word property paths; text requires parameters.text and a range avoiding fields and inline objects. Drawing: vector_style(index?,style), align(mode), distribute(mode), group, ungroup(index?), smartart_text(index,old,text). For align/distribute/group use parameters.indices for canvas children OR parameters.handles for additional body shapes. Refresh handles each edit. Other operations: delete, update, unlink, build_up, linearize, equation_text(text), split_cell(rows,columns), merge_cell(other_handle), tab_add(position,alignment,leader), tab_clear, dropdown_add(text,value), dropdown_delete/select(index), convert_inline/float, replace_image(path; inline or floating picture), series_set(index,name,values,categories), series_delete(index), row_add/column_add(before=1-based insertion index or omit to append; table handle), autofit(behavior 0 fixed/1 content/2 window; table), columns_set(count 1..12; section). row/column/border enumerate using scope.table, optional scope.cell for cell borders. Rejects stale handles before writing. Backup and undo; check returned status (completed/not_applied/recovery_required), not merely transport success.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4436,7 +4598,7 @@
   },
   {
     "name": "pagepilot_object_create",
-    "description": "Create in an explicit story range (scope syntax from pagepilot_objects). Supply explicit start=end to insert. Never replace an entire story by omission. kind/parameters: field(text=code), bookmark(name), control(type 0 rich/1 plain/2 picture/3 combo/4 dropdown/5 building block/6 date/7 group/8 checkbox/9 repeating Word2013+; title,tag,text), footnote/endnote(text), toc(upper,lower), equation(text=linear formula), textbox/shape(type,left,top,width,height,text in points), picture(path), table(rows,columns; nested allowed), section_break(type 2 next/3 continuous/4 even/5 odd), page_break, style(name,type 1 paragraph/2 character/3 table/4 list). Inspect result and use returned status; backup applies.",
+    "description": "Create in an explicit story range (scope syntax from pagepilot_objects). Supply explicit start=end to insert. Never replace an entire story by omission. kind/parameters: field(text=code), bookmark(name), control(type 0 rich/1 plain/2 picture/3 combo/4 dropdown/5 building block/6 date/7 group/8 checkbox/9 repeating Word2013+; title,tag,text), footnote/endnote(text), toc(upper,lower), equation(text=linear formula), textbox/shape(type,left,top,width,height,text in points), picture(path), table(rows,columns; nested allowed), chart(type=column/line/bar/pie,title,categories=[str],series=[{name,values:[number]}]), smartart(layout=process/vertical/list/cycle/pyramid/hierarchy/organization,nodes=[strings or {text,level} in preorder]), flowchart(nodes=[short labels] OR mermaid=\"flowchart TD; A[First] --> B{Check}; B -->|Yes| C[OK]; B -->|No| D[Review]\"; TD/TB/LR adjacent levels, bound arrows), vector(width,height,items=[{type,x,y,width,height,text?,style?}]; line/arrow use x2,y2; path/polyline use points. See schema.drawing for styles including gradients). Vector and flowchart require an exact body paragraph start and add a canvas paragraph, section_break(type 2 next/3 continuous/4 even/5 odd), page_break, style(name,type 1 paragraph/2 character/3 table/4 list). Inspect result and use returned status; backup applies.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
