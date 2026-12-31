@@ -7,6 +7,8 @@ parser.add_argument('--root',default=str(Path(__file__).resolve().parents[1]/'di
 args=parser.parse_args()
 root=Path(args.root).resolve()
 names=['PagePilot.dll','PagePilot.Manager.exe','Python','Browser','Chatbox','bridge','vendor']
+if (root/'native/pagepilot-core.exe').is_file():
+    names.append('native/pagepilot-core.exe')
 files=[]
 for name in names:
     item=root/name

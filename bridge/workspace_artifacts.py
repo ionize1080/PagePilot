@@ -257,7 +257,7 @@ def artifact(workspace_id, action, key=None, index=0, text=None, cursor=None, la
         db.execute('PRAGMA busy_timeout=10000')
         try:
             db.execute('PRAGMA journal_mode=WAL')
-            db.execute('PRAGMA synchronous=NORMAL')
+            db.execute('PRAGMA synchronous=FULL')
         except sqlite3.Error:
             pass
         if action in ('store_result', 'recall_result'):

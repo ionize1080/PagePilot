@@ -27,19 +27,13 @@ def find_binary():
     if os.environ.get('PAGEPILOT_DISABLE_RUST') == '1':
         _BIN_CACHE = None
         return None
-    env_bin = os.environ.get('PAGEPILOT_CORE_BIN')
     exe = 'pagepilot-core.exe' if os.name == 'nt' else 'pagepilot-core'
-    bridge_dir = Path(__file__).resolve().parent
-    repo_root = bridge_dir.parent
-    candidates = []
-    if env_bin:
-        candidates.append(Path(env_bin))
-    candidates.extend([
-        repo_root / 'native' / exe,
-        bridge_dir / exe,
-        repo_root / 'native' / 'pagepilot-core' / 'target' / 'release' / exe,
-        repo_root / 'native' / 'pagepilot-core' / 'target' / 'debug' / exe,
-    ])
+    repo_root = Path(__file__).resolve().parent.parent
+    # A runtime only loads the packaged binary. Source builds can also
+    # exercise the release target, never an environment-provided command.
+    candidates = [repo_root / 'native' / exe]
+    if (repo_root / 'native' / 'pagepilot-core' / 'Cargo.toml').is_file():
+        candidates.append(repo_root / 'native' / 'pagepilot-core' / 'target' / 'release' / exe)
     for candidate in candidates:
         if candidate.is_file():
             _BIN_CACHE = str(candidate)
@@ -99,7 +93,10 @@ def call(op, args=None):
     payload = json.dumps({'op': op, 'args': args or {}}, ensure_ascii=False).encode('utf-8') + b'\n'
     with _LOCK:
         for attempt in range(2):
-            proc = _ensure_proc()
+            try:
+                proc = _ensure_proc()
+            except OSError:
+                return None
             if proc is None:
                 return None
             try:
@@ -122,6 +119,10 @@ def call(op, args=None):
             if reply.get('fallback'):
                 return None
             if reply.get('error'):
+                # Re-enter the canonical error path for OS errors, so a
+                # share violation retains its EBUSY/permission classification.
+                if 'os error ' in reply['error']:
+                    return None
                 raise ValueError(reply['error'])
             return None
     return None

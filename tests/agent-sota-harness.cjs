@@ -32,9 +32,7 @@ const ctx = vm.createContext({
   z$P: z,
   getProviderModelContextWindowSync: () => 16384,
 });
-const modules = ['context', 'recovery', 'pipeline', 'session', 'steering', 'research', 'jobs', 'tools', 'harness']
-  .map(n => fs.readFileSync(path.join(__dirname, '../chatbox/agent-' + n + '.js'), 'utf8'))
-  .join('\n');
+const modules = require('../chatbox/agent-source.cjs').bundle();
 vm.runInContext(
   modules + '\nglobalThis.lib={agent:pagepilotAgent,context:pagepilotContextBudget,pipeline:pagepilotPipeline,tools:pagepilotAgentTools,recovery:pagepilotRecovery};',
   ctx,
@@ -64,7 +62,7 @@ async function testPlanVerificationGateAndTrace() {
       execute: async args => {
         grepCalledWith = args;
         return {
-          hits: [{ file_id: 'src1:a', name: 'app.py', location: 'line 12', snippet: 'def run():' }],
+          hits: [{ file_id: 'src1:a', revision: 'rev-a', name: 'app.py', location: 'line 12', snippet: 'def run():' }],
           files_searched: 24,
           files_matched: 1,
           elapsed_ms: 4,
@@ -97,6 +95,19 @@ async function testPlanVerificationGateAndTrace() {
           { id: 'b', title: 'B', status: 'pending', depends_on: ['a'] },
         ],
       }), /循环依赖/);
+      const plan = () => o.tools.agent_memory.execute({key:'plan'});
+      const initial = JSON.stringify(await plan());
+      for (const items of [
+        [{id:'scan',status:'completed',depends_on:['verify']}],
+        [{id:'scan',status:'completed',depends_on:['ghost']}],
+        [{id:'scan',status:'verified'}],
+        [{id:'verify',status:'verified',evidence:'too early'}],
+        [{id:'scan',status:'blocked',evidence:'   '}],
+        [{id:'scan',status:'pending'},{id:'scan',status:'completed'}]
+      ]) {
+        await assert.rejects(o.tools.agent_plan.execute({action:'update',items}));
+        assert.equal(JSON.stringify(await plan()),initial,'failed patch changed the checkpoint');
+      }
       yield step(o, [
         { role: 'assistant', content: [{ type: 'tool-call', toolName: 'agent_plan', toolCallId: 'c1', input: { action: 'set' } }] },
         { role: 'tool', content: [{ type: 'tool-result', toolName: 'agent_plan', toolCallId: 'c1', output: { type: 'json', value: planRes } }] },
@@ -108,6 +119,7 @@ async function testPlanVerificationGateAndTrace() {
       const g = await o.tools[ws + 'workspace_grep'].execute({ query: 'def run', directory_id: 'G1' });
       assert.equal(grepCalledWith.directory_id, 'src1:code');
       assert.equal(g.engine, 'rust');
+      assert.equal(g.hits[0].file_id,'F1');
       yield step(o, [
         { role: 'assistant', content: [{ type: 'tool-call', toolName: ws + 'workspace_grep', toolCallId: 'c2', input: { query: 'def run', directory_id: 'G1' } }] },
         { role: 'tool', content: [{ type: 'tool-result', toolName: ws + 'workspace_grep', toolCallId: 'c2', output: { type: 'json', value: g } }] },

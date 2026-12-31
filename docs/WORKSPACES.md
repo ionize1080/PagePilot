@@ -1,5 +1,9 @@
 # 参考工作区与分析底稿
 
+`workspace_grep` 按字面文本在授权目录中查找。检查返回的范围、截断提示和版本，再用 `workspace_read` 核对原文。搜索命中只表示已看到片段。只有从首单元连续读到末尾且版本一致，才会标记已读全文。图片、图表和扫描页仍需另行检查。
+
+代码可用 `workspace_outline` 查看符号。SQLite 只读独立快照，可查表结构和有限样本。视图、虚拟表仅展示结构，含事务日志的活动数据库请先导出。文本原生引擎不可用时自动回到 Python。
+
 需要研读大量资料、跨表核验或分章写入时，参见 [长任务使用指南](AGENT-HARNESS.md)。并发研读与普通工作区读取使用相同的文件授权和版本校验。
 
 在 Chatbox 输入栏点击“工作区”。小窗覆盖在聊天上方，可点击关闭、外部区域或 Esc 收起；收起后只占一个按钮。浅色/深色、窄侧栏、键盘焦点及减少动态效果均有对应处理。采用 Web Component、Shadow DOM 和原生 Popover API，未增加框架依赖。布局参考 Apple 的 [Popover](https://developer.apple.com/design/human-interface-guidelines/popovers) 和 [拖放](https://developer.apple.com/design/human-interface-guidelines/drag-and-drop) 指南，并适配 Windows/Electron；不属于 Apple 原生控件或认证产品。
@@ -61,7 +65,7 @@ AI 先用 `workspace_list` 列目录，或 `workspace_find` 递归发现文件�
 
 ## 原生 Excel 分析：以 2010 标准版为基线
 
-新增 `workspace_excel_info`、`workspace_excel_read`、`workspace_excel_edit` 三个工具，工作区工具共 11 个。`workspace_analyze` 继续提供无需安装 Excel 的离线计算和静态汇总；原生 Excel 工具需要本机安装 Windows Excel 2010 标准版或更新版本。
+新增 `workspace_excel_info`、`workspace_excel_read`、`workspace_excel_edit` 三个工具，工作区工具共 12 个。`workspace_analyze` 继续提供无需安装 Excel 的离线计算和静态汇总；原生 Excel 工具需要本机安装 Windows Excel 2010 标准版或更新版本。
 
 默认后台处理：创建独立、不可见的 Excel 进程，操作分析副本，保存后关闭。不会连接用户已有的 Excel 进程。原始文件与上一版底稿保留，每次修改返回新的 `file_id`；后续操作使用该 ID。失败的批次不发布半成品。独立 Excel 受进程作业管理，工作进程超时退出时一并关闭。
 

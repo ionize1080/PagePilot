@@ -8,7 +8,6 @@
 mod json;
 mod outline;
 mod scanner;
-mod sha256;
 mod text;
 
 use std::collections::HashSet;
@@ -147,10 +146,7 @@ fn handle_request(req: &Value) -> Value {
                     });
                 }
             }
-            let max_hits = args
-                .get("max_hits")
-                .and_then(Value::as_usize)
-                .unwrap_or(50);
+            let max_hits = args.get("max_hits").and_then(Value::as_usize).unwrap_or(50);
             let max_per_file = args
                 .get("max_per_file")
                 .and_then(Value::as_usize)
@@ -215,7 +211,7 @@ fn handle_request(req: &Value) -> Value {
             if let Some(arr) = args.get("ignored").and_then(Value::as_array) {
                 for v in arr {
                     if let Some(s) = v.as_str() {
-                        ignored.insert(s.to_string());
+                        ignored.insert(s.to_lowercase());
                     }
                 }
             }

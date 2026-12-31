@@ -24,7 +24,9 @@ impl Value {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Value::Int(n) => Some(*n),
-            Value::Float(f) if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 => {
+            Value::Float(f)
+                if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 =>
+            {
                 Some(*f as i64)
             }
             _ => None,
@@ -32,7 +34,8 @@ impl Value {
     }
 
     pub fn as_usize(&self) -> Option<usize> {
-        self.as_i64().and_then(|n| if n >= 0 { Some(n as usize) } else { None })
+        self.as_i64()
+            .and_then(|n| if n >= 0 { Some(n as usize) } else { None })
     }
 
     pub fn as_bool(&self) -> Option<bool> {
@@ -172,7 +175,9 @@ impl<'a> Parser<'a> {
         if self.depth > 64 {
             return Err("JSON nesting too deep".to_string());
         }
-        let b = self.peek().ok_or_else(|| "Unexpected end of JSON".to_string())?;
+        let b = self
+            .peek()
+            .ok_or_else(|| "Unexpected end of JSON".to_string())?;
         match b {
             b'n' => self.expect_literal(b"null", Value::Null),
             b't' => self.expect_literal(b"true", Value::Bool(true)),
@@ -224,7 +229,9 @@ impl<'a> Parser<'a> {
                 }
                 b'\\' => {
                     self.pos += 1;
-                    let esc = self.peek().ok_or_else(|| "Unexpected end of escape".to_string())?;
+                    let esc = self
+                        .peek()
+                        .ok_or_else(|| "Unexpected end of escape".to_string())?;
                     self.pos += 1;
                     match esc {
                         b'"' => out.push('"'),

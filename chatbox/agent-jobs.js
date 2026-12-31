@@ -510,7 +510,9 @@ const pagepilotJobs = (() => {
     function publish({title,parts,format='docx',labels=false,breaks=false,layout='literal'}){
       return enqueue(async()=>{
         signal.throwIfAborted();
-        if(run.waiting?.())throw Error('收到补充要求，请按新要求核对后再发布。');
+        await run.settleInbox?.();
+        signal.throwIfAborted();
+        if(run.decisionBarrier?.()||run.waiting?.()||run.responding?.())throw Error('目标有变化，请重新核对后再发布。');
         const grants=new Map();
         const ordered=parts.flatMap(key=>{
           if(!key.startsWith('batch:'))return [key];

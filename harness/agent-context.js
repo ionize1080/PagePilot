@@ -114,7 +114,7 @@ const pagepilotContextBudget = (() => {
       const hit=read(usage?.inputTokenDetails?.cacheReadTokens??usage?.inputTokens?.cacheRead??usage?.cachedInputTokens??
         usage?.prompt_tokens_details?.cached_tokens??usage?.prompt_cache_hit_tokens??usage?.input_tokens_details?.cached_tokens);
       const cached=input && hit!=null && hit<=input ? hit : null;
-      const meter=this.state.meter,group=meter[kind];
+      const meter=this.state.meter,group=meter[kind]||={};
       group.calls=(group.calls||0)+1;
       if(input){
         group.reported=(group.reported||0)+1;
@@ -246,7 +246,8 @@ const pagepilotContextBudget = (() => {
       // The live task state belongs in the checkpoint, not the original prompt.
       const frame=()=>{
         let user=this.user;
-        const updates=this.state.updates?.length?pagepilotSteering.pinned(this.state):'';
+        const updates=(this.state.decision?pagepilotDecisions.pinned(this.state):'')+
+          (this.state.updates?.length?pagepilotSteering.pinned(this.state):'');
         if(updates)user={...user,content:[...parts(user),{type:'text',text:updates}]};
         if(this.cost(user)>room*.7){
           const text=plain(this.user),length=Math.floor(room*.22);
@@ -293,7 +294,13 @@ const pagepilotContextBudget = (() => {
       this.projectedBefore=Math.ceil((fixed+this.cost(this.anchor)+total)*this.adjustment);
       // No sliding history or progressive shortening of already sent results.
       // Leave enough free space after a fold to amortize the next rebuild.
-      const target=Math.max(1,Math.min(available,Math.floor(available*this.threshold),
+      // Provider billing can be substantially below the conservative schema
+      // estimate. Discount only a verified overestimate of this same prefix
+      // for the soft trigger. The hard ceiling and output reserve never move.
+      const samePrefix=this.sent?.tools===tools&&this.sent.window===this.window&&
+        this.sent.messages.includes(this.anchor)&&!this.pressure;
+      const credit=samePrefix?Math.max(0,Math.min(available*.23,(this.lastEstimate-this.sent.input)*.6)):0;
+      const target=Math.max(1,Math.min(available,Math.floor(available*this.threshold+credit),
         Math.max(Math.floor(available*.55),Math.floor((this.window*.85-this.output)/this.adjustment)-fixed-this.cost(this.anchor))));
       if(total>target||this.pressure===2){
         // DSH-style pre-compaction micro-pruning: trim bulky older read-only tool
@@ -301,19 +308,25 @@ const pagepilotContextBudget = (() => {
         const beforePrune=total;
         let prunedReads=0;
         const tailLimit=Math.floor(target*.50);
+        // Trim the oldest heavy reads first. Keep a margin without dropping
+        // any turn if recall stubs are already enough to fit.
+        const pruneTo=Math.floor(target*.8);
         const pruneList=(list,keepTail)=>{
           const end=Math.max(0,list.length-keepTail);
-          for(let i=0;i<end&&total>tailLimit;i++){
+          for(let i=0;i<end&&total>pruneTo;i++){
             const g=list[i];
             let changed=false;
             const next=g.map(m=>m.role!=='tool'?m:{...m,content:parts(m).map(p=>{
               if(p.type!=='tool-result'||!prunableRead.test(p.toolName||''))return p;
               const val=p.output?.value;
-              if(!val||val?.truncated||this.cost(p)<600)return p;
+              if(!val||val.truncated||val.error||val.isError||!['text','json'].includes(p.output.type)||this.cost(p)<600)return p;
               const raw=encode(val);
               const key=this.remember(raw);
               changed=true;
-              const stub={preview:edges(raw,320),truncated:true,pruned:true,length:raw.length,
+              const cursor={};
+              for(const k of ['next_cursor','next_start','next_offset','revision','file_id','complete'])
+                if(Object.hasOwn(val,k)&&(val[k]==null||['boolean','number'].includes(typeof val[k])||typeof val[k]==='string'&&val[k].length<=200))cursor[k]=val[k];
+              const stub={...cursor,preview:edges(raw,320),truncated:true,pruned:true,length:raw.length,
                 ...(key?{recall:key,via:'agent_memory(key,offset)'}:{guidance:'Re-read a smaller range if needed.'})};
               return {...p,output:{type:'json',value:stub}};
             })});
@@ -324,13 +337,14 @@ const pagepilotContextBudget = (() => {
           }
         };
         pruneList(this.past,0);
-        if(total>tailLimit)pruneList(this.recent,1);
+        if(total>pruneTo)pruneList(this.recent,1);
         if(prunedReads){
           this.state.pruned=(this.state.pruned||0)+prunedReads;
           this.onCompact?.({kind:'micro-prune',pruned:prunedReads,savedTokens:Math.max(0,beforePrune-total)});
         }
         const dropped=[];
-        while(total>tailLimit&&(this.past.length||this.recent.length>1)){
+        const fold=total>target||this.pressure===2;
+        while(fold&&total>tailLimit&&(this.past.length||this.recent.length>1)){
           const group=(this.past.length?this.past:this.recent).shift();
           total-=weigh(group);
           dropped.push(...group);

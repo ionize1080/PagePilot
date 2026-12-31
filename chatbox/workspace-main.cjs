@@ -49,16 +49,19 @@ function savePreferences(folder, value) {
 // spills and publication keep their own timeouts and process isolation.
 // There is one in-flight request. A lost reply is never replayed by the pipe.
 class ResultPipe {
-  constructor(store,workspace) {
+  constructor(store,workspace,readOnly=false) {
     this.workspace=workspace;
-    const child=this.child=spawn(pythonExecutable(store.root),[path.join(store.root,'bridge/workspace_artifacts.py')],{
+    const command=readOnly?[path.join(store.root,'bridge/workspace_files.py'),'--serve']:
+      [path.join(store.root,'bridge/workspace_artifacts.py')];
+    const maxBytes=(readOnly?8:1)*1024*1024;
+    const child=this.child=spawn(pythonExecutable(store.root),command,{
       windowsHide:true,env:{...process.env,PAGEPILOT_WORKSPACES:store.folder,PYTHONIOENCODING:'utf-8'},stdio:['pipe','pipe','ignore']
     });
     const failed=()=>this.close(Error('本地缓存进程已退出。请核对已保存的任务进度。'));
     child.on('error',failed);child.on('close',failed);child.stdin.on('error',failed);child.stdout.on('error',failed);
     child.stdout.on('data',part=>{
       const current=this.current;
-      if(!current||part.length+current.bytes>1024*1024)return failed();
+      if(!current||part.length+current.bytes>maxBytes)return failed();
       current.parts.push(part);current.bytes+=part.length;
       if(!part.includes(10))return;
       let reply;
@@ -323,6 +326,18 @@ class WorkspaceStore {
     return { removed: true };
   }
   worker(operation, args) {
+    // The desktop browser has its own serial, read-only channel. Never
+    // enqueue Office, publication or artifact writes onto that channel.
+    if(operation==='list'||operation==='verify_task'){
+      const line=JSON.stringify({operation,arguments:args});
+      const next=(this.directoryQueue||Promise.resolve()).then(()=>{
+        if(this.directory?.workspace!==args.workspace_id)this.directory?.close();
+        if(!this.directory||this.directory.closed)this.directory=new ResultPipe(this,args.workspace_id,true);
+        return this.directory.request(line);
+      });
+      this.directoryQueue=next.catch(()=>{});
+      return next;
+    }
     if(operation==='artifact' && ['read','append','recall_result'].includes(args.action)){
       const line=JSON.stringify(args);
       if(line.length<=250000){

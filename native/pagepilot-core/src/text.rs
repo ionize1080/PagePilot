@@ -1,7 +1,9 @@
 //! High-performance text/code reader, line pager, literal/whole-word search,
 //! multi-file workspace grep, and fast CJK/code-aware token estimation.
 
+use std::collections::VecDeque;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use crate::json::{obj, Value};
@@ -17,15 +19,41 @@ pub enum DecodeError {
 /// If non-UTF-8 bytes exist (e.g. GB18030/Shift-JIS/Big5), returns NonUtf8Fallback
 /// so the Python bridge can decode with full CJK codecs without silent corruption.
 pub fn decode_file(path: &Path, max_bytes: u64) -> Result<(String, &'static str), DecodeError> {
-    let meta = fs::metadata(path).map_err(|e| DecodeError::Io(e.to_string()))?;
-    if meta.len() > max_bytes {
-        return Err(DecodeError::Io(format!(
-            "File exceeds size limit ({} bytes)",
-            max_bytes
-        )));
+    let file = fs::File::open(path).map_err(|e| DecodeError::Io(e.to_string()))?;
+    let limit = max_bytes.min(32 * 1024 * 1024);
+    let len = file
+        .metadata()
+        .map_err(|e| DecodeError::Io(e.to_string()))?
+        .len();
+    if len > limit {
+        return Err(DecodeError::NonUtf8Fallback);
     }
-    let bytes = fs::read(path).map_err(|e| DecodeError::Io(e.to_string()))?;
-    decode_bytes(&bytes)
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| DecodeError::Io(e.to_string()))?;
+    if bytes.len() as u64 > limit {
+        return Err(DecodeError::NonUtf8Fallback);
+    }
+    let (content, encoding) = if bytes.starts_with(&[0xef, 0xbb, 0xbf])
+        || bytes.starts_with(&[0xff, 0xfe])
+        || bytes.starts_with(&[0xfe, 0xff])
+    {
+        decode_bytes(&bytes)?
+    } else {
+        if bytes.iter().take(8192).any(|&b| b == 0) {
+            return Err(DecodeError::NonUtf8Fallback);
+        }
+        (
+            String::from_utf8(bytes).map_err(|_| DecodeError::NonUtf8Fallback)?,
+            "utf-8",
+        )
+    };
+    // Match Python's universal newlines. Offsets are Unicode code points.
+    if content.contains('\r') {
+        return Ok((content.replace("\r\n", "\n").replace('\r', "\n"), encoding));
+    }
+    Ok((content, encoding))
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> Result<(String, &'static str), DecodeError> {
@@ -71,49 +99,53 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<(String, &'static str), DecodeError>
     }
 }
 
-/// Split text into logical lines (preserving trailing `\n` to match Python readline semantics,
-/// splitting very long lines at 4096 chars only when matching legacy unit bounds).
+/// Match TextIOWrapper.readline(4096) including continuation units.
+#[derive(Clone)]
 pub struct LineUnits<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    line_no: usize,
+    rest: &'a str,
+    line: usize,
 }
 
 impl<'a> LineUnits<'a> {
     pub fn new(text: &'a str) -> Self {
         Self {
-            bytes: text.as_bytes(),
-            pos: 0,
-            line_no: 1,
+            rest: text,
+            line: 1,
         }
     }
 }
 
 impl<'a> Iterator for LineUnits<'a> {
     type Item = (usize, &'a str);
-
-    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.pos >= self.bytes.len() {
+        if self.rest.is_empty() {
             return None;
         }
-        let start = self.pos;
-        let current_line = self.line_no;
-        // Tight byte scan for '\n'
-        let mut i = start;
-        let len = self.bytes.len();
-        while i < len {
-            if self.bytes[i] == b'\n' {
-                i += 1;
-                self.line_no += 1;
-                break;
-            }
-            i += 1;
+        let line = self.line;
+        let bytes = self.rest.as_bytes();
+        let end = bytes[..bytes.len().min(4096)]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|n| n + 1)
+            .unwrap_or_else(|| {
+                if bytes.len() <= 4096 {
+                    return bytes.len();
+                }
+                let mut i = 0;
+                for (pos, c) in self.rest.char_indices().take(4096) {
+                    i = pos + c.len_utf8();
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                i
+            });
+        let (unit, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        if unit.ends_with('\n') {
+            self.line += 1;
         }
-        self.pos = i;
-        // SAFETY: start and i are valid UTF-8 boundaries because '\n' (0x0A) never appears inside multi-byte UTF-8 sequences.
-        let slice = unsafe { std::str::from_utf8_unchecked(&self.bytes[start..i]) };
-        Some((current_line, slice))
+        Some((line, unit))
     }
 }
 
@@ -299,7 +331,10 @@ fn extract_snippet(line: &str, match_byte: usize, query_chars: usize) -> (usize,
     let start_char = match_char.saturating_sub(100);
     let want_chars = (match_char - start_char) + query_chars + 180;
     let (slice, _, _) = char_slice(line, start_char, want_chars).unwrap_or((line, 0, 0));
-    (start_char, slice.trim_end_matches(&['\r', '\n'][..]).to_string())
+    (
+        start_char,
+        slice.trim_end_matches(&['\r', '\n'][..]).to_string(),
+    )
 }
 
 pub fn search_text_file(
@@ -348,7 +383,9 @@ pub fn search_text_file(
         ("scanned_units", Value::Int(scanned_units as i64)),
         (
             "next_start",
-            following.map(|n| Value::Int(n as i64)).unwrap_or(Value::Null),
+            following
+                .map(|n| Value::Int(n as i64))
+                .unwrap_or(Value::Null),
         ),
         ("complete", Value::Bool(following.is_none())),
         ("engine", Value::Str("rust".to_string())),
@@ -392,13 +429,17 @@ pub fn grep_files(
                 skipped_non_utf8.push(Value::Str(target.file_id.clone()));
                 continue;
             }
-            Err(DecodeError::Io(_)) => continue,
+            Err(DecodeError::Io(_)) => {
+                truncated = true;
+                continue;
+            }
         };
         files_searched += 1;
 
-        let lines: Vec<(usize, &str)> = LineUnits::new(&content).collect();
+        let mut lines = LineUnits::new(&content).enumerate();
+        let mut previous = VecDeque::with_capacity(context_lines);
         let mut file_hits = 0usize;
-        for (i, &(line_no, raw_line)) in lines.iter().enumerate() {
+        while let Some((i, (line_no, raw_line))) = lines.next() {
             if file_hits >= max_per_file || hits.len() >= max_hits {
                 truncated = true;
                 break;
@@ -418,38 +459,29 @@ pub fn grep_files(
                     ("snippet", Value::Str(snippet)),
                 ];
                 if context_lines > 0 {
-                    let before_start = i.saturating_sub(context_lines);
-                    let after_end = (i + 1 + context_lines).min(lines.len());
-                    let ctx_before: Vec<Value> = lines[before_start..i]
-                        .iter()
-                        .map(|(ln, s)| {
-                            Value::Str(format!(
-                                "{}: {}",
-                                ln,
-                                s.trim_end_matches(&['\r', '\n'][..])
-                                    .chars()
-                                    .take(200)
-                                    .collect::<String>()
-                            ))
-                        })
-                        .collect();
-                    let ctx_after: Vec<Value> = lines[i + 1..after_end]
-                        .iter()
-                        .map(|(ln, s)| {
-                            Value::Str(format!(
-                                "{}: {}",
-                                ln,
-                                s.trim_end_matches(&['\r', '\n'][..])
-                                    .chars()
-                                    .take(200)
-                                    .collect::<String>()
-                            ))
-                        })
+                    let context = |(ln, s): (usize, &str)| {
+                        Value::Str(format!(
+                            "line {}: {}",
+                            ln,
+                            s.chars().take(200).collect::<String>().trim_end()
+                        ))
+                    };
+                    let ctx_before = previous.iter().copied().map(context).collect();
+                    let ctx_after = lines
+                        .clone()
+                        .take(context_lines)
+                        .map(|(_, pair)| context(pair))
                         .collect();
                     fields.push(("before", Value::Array(ctx_before)));
                     fields.push(("after", Value::Array(ctx_after)));
                 }
                 hits.push(obj(fields));
+            }
+            if context_lines > 0 {
+                if previous.len() == context_lines {
+                    previous.pop_front();
+                }
+                previous.push_back((line_no, raw_line));
             }
         }
         if file_hits > 0 {
@@ -493,10 +525,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     }
     // Empirically calibrated for GPT/Claude/DeepSeek BPE tokenizers:
     // ~3.8 ASCII alphanumeric chars/token, ~1.5 code punctuation chars/token, ~0.75 CJK chars/token.
-    ((ascii_word + 3) / 4)
-        + ((ascii_punct * 2 + 2) / 3)
-        + ((cjk * 4 + 2) / 3)
-        + ((other + 1) / 2)
+    ((ascii_word + 3) / 4) + ((ascii_punct * 2 + 2) / 3) + ((cjk * 4 + 2) / 3) + ((other + 1) / 2)
 }
 
 #[cfg(test)]
@@ -512,7 +541,10 @@ mod tests {
         let (decoded, enc) = decode_bytes(&bytes).unwrap();
         assert_eq!(enc, "utf-16-le");
         assert!(decoded.contains("中文测试"));
-        assert!(find_match_in_line("Beta_Token = 42", "beta_token", "beta_token", false, true).is_some());
+        assert!(
+            find_match_in_line("Beta_Token = 42", "beta_token", "beta_token", false, true)
+                .is_some()
+        );
         assert!(find_match_in_line("Beta_Token = 42", "beta", "beta", false, true).is_none());
         assert!(find_match_in_line("Beta_Token = 42", "beta", "beta", false, false).is_some());
     }

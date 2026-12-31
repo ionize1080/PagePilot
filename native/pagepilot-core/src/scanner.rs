@@ -1,4 +1,4 @@
-//! High-speed directory scanner & revision stamper with strict security boundaries
+//! Directory pagination. Revision stamps are issued only by the Python grant layer
 //! (no symlinks, no hidden/system files, ignored build/VCS dirs, deterministic sorting).
 
 use std::collections::HashSet;
@@ -7,58 +7,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::json::{obj, Value};
-use crate::sha256::sha256_hex;
-
-#[cfg(unix)]
-fn stat_revision(meta: &fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    let payload = format!(
-        "{}:{}:{}:{}",
-        meta.size(),
-        meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128,
-        meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128,
-        meta.ino()
-    );
-    sha256_hex(payload.as_bytes())[..24].to_string()
-}
-
-#[cfg(windows)]
-fn stat_revision(meta: &fs::Metadata) -> String {
-    use std::os::windows::fs::MetadataExt;
-    use std::time::UNIX_EPOCH;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let ctime_ns = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let payload = format!("{}:{}:{}:0", meta.file_size(), mtime_ns, ctime_ns);
-    sha256_hex(payload.as_bytes())[..24].to_string()
-}
-
-#[cfg(not(any(unix, windows)))]
-fn stat_revision(meta: &fs::Metadata) -> String {
-    use std::time::UNIX_EPOCH;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let payload = format!("{}:{}:0:0", meta.len(), mtime_ns);
-    sha256_hex(payload.as_bytes())[..24].to_string()
-}
-
 #[cfg(windows)]
 fn is_hidden_or_system(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    (meta.file_attributes() & 6) != 0
+    (meta.file_attributes() & (6 | 0x400)) != 0
 }
 
 #[cfg(not(windows))]
@@ -76,16 +28,17 @@ pub fn scan_directory(
 ) -> Result<Value, String> {
     let started = Instant::now();
     let rd = fs::read_dir(folder).map_err(|e| e.to_string())?;
-    let mut rows: Vec<(bool, String, String, u64, String)> = Vec::new();
+    let mut rows: Vec<(bool, String, String, u64)> = Vec::new();
     let mut scanned = 0usize;
     let mut limit_reached = false;
 
     for item in rd {
-        if rows.len() >= 100_000 {
+        if scanned >= scan_budget.min(100_000) {
             limit_reached = true;
             break;
         }
-        if scanned >= scan_budget.max(limit + cursor) && started.elapsed().as_millis() >= 1800 {
+        if started.elapsed().as_millis() >= 1800 {
+            limit_reached = true;
             break;
         }
         let entry = match item {
@@ -97,29 +50,34 @@ pub fn scan_directory(
             Ok(n) => n,
             Err(_) => continue,
         };
-        if name.starts_with('.') || name.starts_with("~$") || ignored.contains(&name) {
+        if name.starts_with('.') || name.starts_with("~$") || ignored.contains(&name.to_lowercase())
+        {
             continue;
         }
         let meta = match entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
         };
-        let symlink_meta = match fs::symlink_metadata(entry.path()) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if symlink_meta.file_type().is_symlink() || is_hidden_or_system(&meta) {
+        // DirEntry::metadata never follows symlinks. Windows junctions
+        // and other reparse points are filtered independently.
+        if meta.file_type().is_symlink()
+            || is_hidden_or_system(&meta)
+            || !(meta.is_file() || meta.is_dir())
+        {
             continue;
         }
         let is_dir = meta.is_dir();
         let size = if is_dir { 0 } else { meta.len() };
-        let rev = stat_revision(&meta);
         let lower = name.to_lowercase();
-        rows.push((!is_dir, lower, name, size, rev));
+        rows.push((!is_dir, lower, name, size));
     }
 
     // Global deterministic sort: folders first, then case-insensitive filename.
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
 
     let total = rows.len();
     let slice_start = cursor.min(total);
@@ -132,7 +90,7 @@ pub fn scan_directory(
 
     let entries: Vec<Value> = rows[slice_start..slice_end]
         .iter()
-        .map(|(is_file, _, name, size, rev)| {
+        .map(|(is_file, _, name, size)| {
             obj(vec![
                 ("name", Value::Str(name.clone())),
                 (
@@ -140,7 +98,6 @@ pub fn scan_directory(
                     Value::Str(if *is_file { "file" } else { "folder" }.to_string()),
                 ),
                 ("size", Value::Int(*size as i64)),
-                ("revision", Value::Str(rev.clone())),
             ])
         })
         .collect();

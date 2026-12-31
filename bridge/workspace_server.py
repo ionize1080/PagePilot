@@ -1,5 +1,6 @@
 """Workspace stdio MCP. Reads references and creates managed analysis copies."""
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,15 @@ sys.stdin.reconfigure(encoding='utf-8')
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations, TextContent, ImageContent
 
-mcp = FastMCP('PagePilot Workspace')
+@asynccontextmanager
+async def lifespan(server):
+    try:
+        yield {}
+    finally:
+        await close_pool()
+
+
+mcp = FastMCP('PagePilot Workspace', lifespan=lifespan)
 READONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 semaphore = asyncio.Semaphore(4)
 excel_semaphore = asyncio.Semaphore(1)
@@ -67,6 +76,11 @@ class _WarmWorker:
             self.proc.stdin.write(payload)
             await asyncio.wait_for(self.proc.stdin.drain(), timeout)
             line = await asyncio.wait_for(self.proc.stdout.readline(), timeout)
+        except asyncio.CancelledError:
+            # An unread line belongs to the canceled request. The process
+            # cannot be returned to any caller, even in the same workspace.
+            await self.close()
+            raise
         except asyncio.TimeoutError as exc:
             await self.close()
             raise ValueError('解析超时，请拆分文件或缩小读取范围。') from exc
@@ -79,7 +93,14 @@ class _WarmWorker:
         if len(line) > 8 * 1024 * 1024:
             await self.close()
             raise ValueError('解析结果过大，请缩小读取范围。')
-        return json.loads(line)
+        try:
+            reply = json.loads(line)
+            if not isinstance(reply, dict) or not ('result' in reply or 'error' in reply):
+                raise ValueError('工作进程返回格式无效。')
+            return reply
+        except (UnicodeError, ValueError):
+            await self.close()
+            raise
 
 
 _warm_pool: asyncio.Queue | None = None
@@ -88,10 +109,19 @@ _warm_pool: asyncio.Queue | None = None
 def _get_pool():
     global _warm_pool
     if _warm_pool is None:
-        _warm_pool = asyncio.Queue()
+        # Reuse the last hot slot for sequential reads. New processes
+        # are paid for only when there is genuine concurrent demand.
+        _warm_pool = asyncio.LifoQueue()
         for _ in range(4):
             _warm_pool.put_nowait(_WarmWorker())
     return _warm_pool
+
+
+async def close_pool():
+    global _warm_pool
+    pool, _warm_pool = _warm_pool, None
+    if pool is not None:
+        await asyncio.gather(*(pool.get_nowait().close() for _ in range(pool.qsize())))
 
 
 async def _single_worker(operation, arguments):
@@ -124,7 +154,10 @@ async def worker(operation, arguments):
                 except Exception:
                     result = await _single_worker(operation, arguments)
             finally:
-                pool.put_nowait(slot)
+                if pool is _warm_pool:
+                    pool.put_nowait(slot)
+                else:
+                    await slot.close()
         else:
             result = await _single_worker(operation, arguments)
         if 'error' in result:

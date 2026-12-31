@@ -10,7 +10,7 @@ const ctx=vm.createContext({window:{pagepilotFiles:{artifact:async(s,w,r)=>{
   assert.equal(s,session);assert.equal(w,workspace);
   return store.worker('artifact',{workspace_id:w,...r});
 }},dispatchEvent(){}},crypto,CustomEvent});
-vm.runInContext(['context','recovery','research','jobs'].map(n=>fs.readFileSync(path.join(root,'chatbox','agent-'+n+'.js'),'utf8')).join('\n')+
+vm.runInContext(require('../chatbox/agent-source.cjs').bundle(['context','recovery','research','jobs'])+
   '\nglobalThis.lib={jobs:pagepilotJobs,r:pagepilotResearch,Budget:pagepilotContextBudget.Budget};',ctx);
 const {jobs,r}=ctx.lib;
 (async()=>{

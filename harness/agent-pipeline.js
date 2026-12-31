@@ -11,9 +11,9 @@ const pagepilotPipeline = (() => {
   function summarizeTarget(tool, args, result) {
     const a = args || {}, r = result || {};
     if (r.name) return clip(r.name, 48);
-    if (a.query) return '"' + clip(a.query, 32) + '"';
+    if (a.query) return '检索 '+String(a.query).length+' 个字符';
     if (a.title) return clip(a.title, 48);
-    if (a.sheet) return a.sheet + (a.cell_range ? '!' + a.cell_range : '');
+    if (a.sheet) return clip(a.sheet + (a.cell_range ? '!' + a.cell_range : ''),48);
     if (a.key) return clip(a.key, 36);
     if (a.file_id) return clip(a.file_id, 36);
     if (a.directory_id) return clip(a.directory_id, 36);
@@ -53,7 +53,15 @@ const pagepilotPipeline = (() => {
   }
 
   function createTracePlugin() {
-    let seq = 0;
+    const nextId=s=>s.traceSequence=(s.traceSequence||s.trace?.length||0)+1;
+    const preview = args => {
+      // Keep operational metadata, never duplicate source text, notes, formulas,
+      // prompts, credentials, or full argument objects in durable telemetry.
+      const safe={};
+      for(const key of ['start','count','limit','page','offset','scan_units','max_chars','case_sensitive','whole_word'])
+        if(['number','boolean'].includes(typeof args?.[key]))safe[key]=args[key];
+      return Object.keys(safe).length?JSON.stringify(safe):'';
+    };
     return {
       name: 'trace-tree',
       beforeTool(ctx) {
@@ -65,7 +73,7 @@ const pagepilotPipeline = (() => {
         const kind = /^agent_(tasks|batch|research)$/.test(short) ? 'subagent' :
           short === 'agent_plan' ? 'plan' : isWrite ? 'write' : 'tool';
         const node = {
-          id: 't' + (++seq),
+          id: 't' + nextId(s),
           step: (s.steps || 0) + 1,
           kind,
           tool: short,
@@ -74,7 +82,7 @@ const pagepilotPipeline = (() => {
           startedAt: Date.now(),
           durationMs: 0,
           engine: detectEngine(short),
-          argsPreview: clip(typeof ctx.args === 'string' ? ctx.args : JSON.stringify(ctx.args ?? {}), 240),
+          argsPreview: preview(ctx.args),
           resultPreview: '',
         };
         ctx.traceNode = node;
@@ -109,7 +117,7 @@ const pagepilotPipeline = (() => {
         const s = ctx.run.state;
         s.trace ||= [];
         s.trace.push({
-          id: 'c' + (++seq),
+          id: 'c' + nextId(s),
           step: (s.steps || 0) + 1,
           kind: 'compact',
           tool: ctx.kind || 'compaction',

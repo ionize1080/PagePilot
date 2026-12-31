@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -139,7 +140,7 @@ def test_formats_and_rust():
 
         # 9. Read-only SQLite database
         db_path = docs / 'metrics.sqlite'
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn:
             conn.execute('CREATE TABLE sales (region TEXT, revenue INTEGER)')
             conn.execute("INSERT INTO sales VALUES ('East', 4200), ('West', 5800)")
             conn.commit()
@@ -165,7 +166,8 @@ def test_formats_and_rust():
         assert names == sorted(names, key=lambda s: (s.casefold(), s)), names
 
         # Verify Rust read + UTF-16 read + >4KB GB18030 fallback read
-        py_read = wf.read_file(ws_id, by_name['app.py']['id'], start=1, count=10)
+        py_read = wf.read_file(ws_id, by_name['app.py']['id'], start=1, count=10,
+                               expected_revision=by_name['app.py']['revision'])
         assert py_read['engine'] == 'rust' and 'OrderProcessor' in py_read['units'][0]['text']
 
         toml_read = wf.read_file(ws_id, by_name['config.toml']['id'], start=1, count=10)
@@ -234,7 +236,7 @@ def test_formats_and_rust():
         res = wa.artifact(ws_id, 'append', key=art_key, index=0, text='verified segment', cursor=None, label='test')
         assert res['saved'] is True
         db_file = ws_home / '.tasks' / f'{ws_id}.artifacts.sqlite3'
-        with sqlite3.connect(db_file) as conn:
+        with closing(sqlite3.connect(db_file)) as conn:
             mode = conn.execute('PRAGMA journal_mode').fetchone()[0]
             assert mode.lower() == 'wal', mode
 

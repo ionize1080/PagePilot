@@ -2,7 +2,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
 const ctx=vm.createContext({setTimeout,clearTimeout,queueMicrotask});
-vm.runInContext(['recovery','session'].map(n=>fs.readFileSync(path.join(root,'chatbox/agent-'+n+'.js'),'utf8')).join('\n')+'\nglobalThis.api=pagepilotSession;',ctx);
+vm.runInContext(require('../chatbox/agent-source.cjs').bundle(['recovery','session'])+'\nglobalThis.api=pagepilotSession;',ctx);
 const api=ctx.api;
 const file=process.argv[2]||path.join(root,'dist/Chatbox/native/dist/renderer/js/index.TlLbGKvw.js');
 const bundled=fs.readFileSync(file,'utf8'),start=bundled.indexOf('class UpdateQueue{');

@@ -264,7 +264,11 @@ fn match_code_symbol(lang: &str, raw_line: &str) -> Option<(&'static str, String
             {
                 if let Some(before_paren) = trimmed.split('(').next() {
                     if let Some(name) = before_paren.split_whitespace().last() {
-                        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '<' || c == '>') {
+                        if !name.is_empty()
+                            && name
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || c == '_' || c == '<' || c == '>')
+                        {
                             return Some(("method", name.to_string()));
                         }
                     }
@@ -309,7 +313,13 @@ fn match_code_symbol(lang: &str, raw_line: &str) -> Option<(&'static str, String
                 if let Some(before) = trimmed.split('(').next() {
                     if let Some(name) = before.split_whitespace().last() {
                         let clean = name.trim_start_matches('*');
-                        if !clean.is_empty() && clean.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false) {
+                        if !clean.is_empty()
+                            && clean
+                                .chars()
+                                .next()
+                                .map(|c| c.is_alphabetic() || c == '_')
+                                .unwrap_or(false)
+                        {
                             return Some(("function", clean.to_string()));
                         }
                     }
@@ -465,7 +475,10 @@ fn match_code_symbol(lang: &str, raw_line: &str) -> Option<(&'static str, String
         }
         "dockerfile" => {
             let upper = trimmed.to_ascii_uppercase();
-            if upper.starts_with("FROM ") || upper.starts_with("ENTRYPOINT ") || upper.starts_with("CMD ") {
+            if upper.starts_with("FROM ")
+                || upper.starts_with("ENTRYPOINT ")
+                || upper.starts_with("CMD ")
+            {
                 return Some(("stage", clip_str(trimmed, 90)));
             }
         }
@@ -483,7 +496,10 @@ fn match_code_symbol(lang: &str, raw_line: &str) -> Option<(&'static str, String
             }
         }
         "diff" => {
-            if trimmed.starts_with("diff --git ") || trimmed.starts_with("+++ ") || trimmed.starts_with("@@ ") {
+            if trimmed.starts_with("diff --git ")
+                || trimmed.starts_with("+++ ")
+                || trimmed.starts_with("@@ ")
+            {
                 return Some(("hunk", clip_str(trimmed, 90)));
             }
         }
@@ -495,12 +511,18 @@ fn match_code_symbol(lang: &str, raw_line: &str) -> Option<(&'static str, String
             }
         }
         "ics" => {
-            if trimmed.starts_with("SUMMARY:") || trimmed.starts_with("DTSTART") || trimmed == "BEGIN:VEVENT" {
+            if trimmed.starts_with("SUMMARY:")
+                || trimmed.starts_with("DTSTART")
+                || trimmed == "BEGIN:VEVENT"
+            {
                 return Some(("event", clip_str(trimmed, 90)));
             }
         }
         "vcf" => {
-            if trimmed.starts_with("FN:") || trimmed.starts_with("ORG:") || trimmed.starts_with("EMAIL") {
+            if trimmed.starts_with("FN:")
+                || trimmed.starts_with("ORG:")
+                || trimmed.starts_with("EMAIL")
+            {
                 return Some(("contact", clip_str(trimmed, 90)));
             }
         }
@@ -518,11 +540,17 @@ pub fn outline_text_file(
     let (content, encoding) = decode_file(path, max_bytes)?;
     let lang = detect_language(path);
     let mut symbols: Vec<SymbolEntry> = Vec::new();
+    let mut total_symbols = 0usize;
+    let begin = start.saturating_sub(1);
     let mut total_lines = 0usize;
 
     for (idx_zero, (line_no, raw_line)) in LineUnits::new(&content).enumerate() {
         total_lines = idx_zero + 1;
         if let Some((kind, name)) = match_code_symbol(lang, raw_line) {
+            total_symbols += 1;
+            if total_symbols <= begin || symbols.len() >= count {
+                continue;
+            }
             let trimmed = raw_line.trim();
             symbols.push(SymbolEntry {
                 unit: total_lines,
@@ -537,11 +565,9 @@ pub fn outline_text_file(
 
     // If structured symbols were found, return symbol-oriented outline;
     // otherwise fall back to standard unit-paged preview matching workspace_outline.
-    if !symbols.is_empty() {
-        let total_symbols = symbols.len();
-        let begin = start.saturating_sub(1).min(total_symbols);
-        let end = (begin + count).min(total_symbols);
-        let entries: Vec<Value> = symbols[begin..end]
+    if total_symbols > 0 {
+        let end = begin.saturating_add(symbols.len());
+        let entries: Vec<Value> = symbols
             .iter()
             .map(|s| {
                 obj(vec![
@@ -598,7 +624,9 @@ pub fn outline_text_file(
         ("entries", Value::Array(entries)),
         (
             "next_start",
-            following.map(|n| Value::Int(n as i64)).unwrap_or(Value::Null),
+            following
+                .map(|n| Value::Int(n as i64))
+                .unwrap_or(Value::Null),
         ),
         ("engine", Value::Str("rust".to_string())),
     ]))

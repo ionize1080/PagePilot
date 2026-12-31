@@ -4,14 +4,13 @@ subtitles, vector SVGs, and read-only SQLite databases.
 All parsers are strictly read-only, never execute scripts/macros/queries, and
 keep bounded output sizes consistent with PagePilot's workspace security model.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 from email import policy
 from email.parser import BytesParser
 from html.parser import HTMLParser
 from pathlib import Path
 import re
 import sqlite3
-from urllib.parse import quote
 
 
 def _strip_html(content):
@@ -209,73 +208,85 @@ def svg_units(path):
                     yield f'svg {tag} {idx}', txt
 
 
-def sqlite_units(path):
-    """Inspect SQLite databases strictly in read-only immutable mode.
-
-    Yields schema DDL, column profiles, row counts, and bounded sample rows
-    (up to 50 rows per table) without ever modifying or creating WAL/SHM files.
-    """
-    uri = 'file:' + quote(str(path.resolve()), safe='/:\\') + '?mode=ro&immutable=1'
-    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+@contextmanager
+def _database(path):
+    """Inspect only a standalone, quiescent copy. Never follow a view."""
+    path = path.resolve()
+    if any(Path(str(path) + suffix).exists() for suffix in ('-wal', '-journal')):
+        raise ValueError('数据库存在事务日志，请先导出独立的 SQLite 快照。')
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True, timeout=2)) as conn:
         conn.execute('PRAGMA query_only = ON')
-        tables = conn.execute(
-            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
-        ).fetchall()
-        if not tables:
-            yield 'sqlite schema', '[Empty SQLite database: no user tables or views.]'
-            return
-        for obj_type, name, ddl in tables[:200]:
-            quoted = '"' + name.replace('"', '""') + '"'
-            cols = conn.execute(f'PRAGMA table_info({quoted})').fetchall()
-            col_desc = ', '.join(f'{c[1]} {c[2] or "ANY"}{" PK" if c[5] else ""}' for c in cols)
+        conn.execute('PRAGMA trusted_schema = OFF')
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 512)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 64)
+        ticks = iter(range(4000))
+        conn.set_progress_handler(lambda: next(ticks, None) is None, 1000)
+        yield conn
+
+
+_OBJECTS = (" FROM main.sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'")
+_ORDER = ' ORDER BY type, name'
+
+
+def _schema(conn, kind, name, ddl):
+    # Never evaluate SQL provided by the file. An external/virtual table
+    # can dispatch an extension even for a seemingly ordinary SELECT.
+    if kind != 'table' or not re.match(r'^\s*CREATE\s+TABLE\b', ddl or '', re.I):
+        return None, [], None
+    quoted = '"' + name.replace('"', '""') + '"'
+    cols = list(conn.execute(f'PRAGMA main.table_info({quoted})'))
+    count = conn.execute(f'SELECT COUNT(*) FROM main.{quoted}').fetchone()[0]
+    return quoted, cols, count
+
+
+def sqlite_units(path):
+    """Read bounded schemas and samples, without executing views or virtual tables."""
+    with _database(path) as conn:
+        objects = conn.execute('SELECT type,name,substr(sql,1,1500)' + _OBJECTS + _ORDER + ' LIMIT 201')
+        any_table = False
+        for index, (kind, name, ddl) in enumerate(objects):
+            any_table = True
+            if index == 200:
+                yield 'sqlite notice', '[First 200 objects only. Use the outline to inspect more.]'
+                break
+            table, cols, count = _schema(conn, kind, name, ddl)
+            desc = ', '.join(f'{c[1]} {c[2] or "ANY"}{" PK" if c[5] else ""}' for c in cols)[:3000]
+            size = f'{count} rows' if count is not None else 'schema only'
+            yield f'sqlite {kind} {name} schema', f'{kind.upper()} {name} ({size})\nColumns: {desc}\nDDL: {ddl or ""}'
+            if not cols:
+                continue
+            lines = ['\t'.join(str(c[1]) for c in cols)[:3000]]
             try:
-                row_count = conn.execute(f'SELECT COUNT(*) FROM {quoted}').fetchone()[0]
-            except sqlite3.Error:
-                row_count = '?'
-            yield f'sqlite {obj_type} {name} schema', f'{obj_type.upper()} {name} ({row_count} rows)\nColumns: {col_desc}\nDDL: {(ddl or "")[:1500]}'
-            if cols:
-                try:
-                    sample_rows = conn.execute(f'SELECT * FROM {quoted} LIMIT 50').fetchall()
-                except sqlite3.Error:
-                    sample_rows = []
-                header = '\t'.join(str(c[1]) for c in cols)
-                if sample_rows:
-                    lines = [header]
-                    for r in sample_rows:
-                        lines.append('\t'.join(
-                            (f'<blob {len(v)}B>' if isinstance(v, (bytes, bytearray)) else str(v)[:300])
-                            if v is not None else ''
-                            for v in r
-                        ))
-                    yield f'sqlite {obj_type} {name} sample (first {len(sample_rows)} rows)', '\n'.join(lines)
+                for row in conn.execute(f'SELECT * FROM main.{table} LIMIT 50'):
+                    lines.append('\t'.join(
+                        f'<blob {len(v)}B>' if isinstance(v, bytes) else str(v)[:300] if v is not None else ''
+                        for v in row)[:4096])
+                    if sum(map(len, lines)) >= 12000:
+                        break
+            except sqlite3.DataError:
+                yield f'sqlite {kind} {name} notice', '[Sample is too large to display.]'
+                continue
+            if len(lines) > 1:
+                yield f'sqlite {kind} {name} sample (first {len(lines)-1} rows)', '\n'.join(lines)
+        if not any_table:
+            yield 'sqlite schema', '[Empty SQLite database: no user tables or views.]'
 
 
 def sqlite_outline(path, start=1, count=40):
-    """Structured table-level outline for SQLite files."""
-    uri = 'file:' + quote(str(path.resolve()), safe='/:\\') + '?mode=ro&immutable=1'
-    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
-        conn.execute('PRAGMA query_only = ON')
-        tables = conn.execute(
-            "SELECT type, name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
-        ).fetchall()
-        total = len(tables)
+    """Page the catalog before measuring tables."""
+    with _database(path) as conn:
+        total = conn.execute('SELECT COUNT(*)' + _OBJECTS).fetchone()[0]
+        objects = conn.execute('SELECT type,name,substr(sql,1,1500)' + _OBJECTS + _ORDER +
+                               ' LIMIT ? OFFSET ?', (count, start - 1))
         entries = []
-        for idx, (obj_type, name) in enumerate(tables[start - 1:start - 1 + count], start):
-            quoted = '"' + name.replace('"', '""') + '"'
-            cols = [c[1] for c in conn.execute(f'PRAGMA table_info({quoted})').fetchall()]
-            try:
-                rows = conn.execute(f'SELECT COUNT(*) FROM {quoted}').fetchone()[0]
-            except sqlite3.Error:
-                rows = None
-            entries.append(dict(
-                unit=idx,
-                location=f'sqlite {obj_type} {name}',
-                kind=obj_type,
-                name=name,
-                rows=rows,
-                columns=cols[:30],
-                preview=f'{obj_type} {name} ({rows} rows): ' + ', '.join(cols[:12]),
-            ))
+        for idx, (kind, name, ddl) in enumerate(objects, start):
+            _, columns, rows = _schema(conn, kind, name, ddl)
+            cols = [c[1] for c in columns[:30]]
+            label = f'{rows} rows' if rows is not None else 'schema only'
+            entries.append(dict(unit=idx, location=f'sqlite {kind} {name}', kind=kind,
+                                name=name, rows=rows, columns=cols,
+                                preview=f'{kind} {name} ({label}): ' + ', '.join(cols[:12])))
         return entries, total
 
 
