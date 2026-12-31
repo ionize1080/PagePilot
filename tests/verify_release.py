@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import subprocess
+import runpy
 import sys
 import zipfile
 
@@ -73,6 +74,22 @@ with zipfile.ZipFile(OUT / (prefix + '-portable-win-x64.zip')) as z:
     assert 'native/pagepilot-core.exe' in manifest and 'PagePilot.dll' in manifest
     assert {'Media/ffmpeg.exe','Media/ffprobe.exe','Media/Build-Media.sh','Media/COPYING.LGPLv2.1','Media/COPYING.dav1d'} <= set(manifest)
     assert read('Media/Build-Media.sh')==(ROOT/'scripts/Build-Media.sh').read_bytes()
+    # OCR assets are generated at build time. Verify their exact allowlist
+    # and their ledger independently of the tracked bridge source files.
+    ocr = set()
+    if 'scripts/Prepare-OCR.py' in sources:
+        pinned = runpy.run_path(str(ROOT / 'scripts/Prepare-OCR.py'))['ASSETS']
+        generated = {'pagepilot-ocr.exe', 'onnxruntime.dll', 'Rust-ThirdPartyNotices.txt',
+                     'ONNXRuntime-LICENSE.txt', 'ONNXRuntime-ThirdPartyNotices.txt'}
+        ocr = {'bridge/ocr/' + name for name in generated | set(pinned)}
+        assert ocr == {name for name in runtime if name.startswith('bridge/ocr/')}
+        assert ocr <= set(manifest)
+        for name, (_, sha) in pinned.items():
+            assert manifest['bridge/ocr/' + name] == sha, name
+        assert read('bridge/ocr/pagepilot-ocr.exe').startswith(b'MZ')
+        assert read('bridge/ocr/onnxruntime.dll').startswith(b'MZ')
+        assert b'ort-sys ' in read('bridge/ocr/Rust-ThirdPartyNotices.txt')
+        print('PASS OCR runtime, models and notices', len(ocr))
     assert len(manifest) > 1000
     assert set(manifest) <= runtime
     for path in runtime:
@@ -81,7 +98,7 @@ with zipfile.ZipFile(OUT / (prefix + '-portable-win-x64.zip')) as z:
             assert digest(data) == manifest[path], path
         elif path != 'manifest.sha256':
             assert path in tracked and (ROOT / path).read_bytes() == data, path
-        if path.startswith(('bridge/', 'vendor/')):
+        if path.startswith(('bridge/', 'vendor/')) and path not in ocr:
             assert (ROOT / path).read_bytes() == data, path
     chain = {}
     changes = json.loads(read('Chatbox/provenance.json'))['changes']
