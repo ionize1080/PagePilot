@@ -4,6 +4,7 @@
   const { contextBridge, ipcRenderer, webUtils } = require('electron');
   const invoke = (action, args) => ipcRenderer.invoke('pagepilot:workspace', action, args);
   contextBridge.exposeInMainWorld('pagepilotFiles', {
+    guide: args => invoke('guide',args),
     summary: (session, directory_id = '', cursor = 0) => invoke('summary', { session, directory_id, cursor }),
     context: session => invoke('context', { session }),
     task: session => invoke('task', { session }),

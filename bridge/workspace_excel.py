@@ -7,14 +7,15 @@ attaches to the user's Excel instance or saves an input file in place.
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 import gc
+import excel_objects
 import hashlib
 import json
 import math
 import operator
-from pathlib import Path
 import re
 import shutil
 import statistics
+import threading
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -117,6 +118,27 @@ def check_input(path, compatibility='excel2010', available=()):
                         bounds(element.get('ref'))
 
 
+def _quit_private(excel, job, grace=2.0):
+    """Bound a hung COM Quit/Release only after the workbook work has ended."""
+    # Only this session's kill-on-close Job can be closed. Do not find or
+    # terminate processes by image name, active window, or a recycled PID.
+    deadline = threading.Timer(grace, job.Close) if job is not None else None
+    if deadline:
+        deadline.daemon = True
+        deadline.start()
+    try:
+        try:
+            excel.Quit()
+        except Exception:
+            pass
+        excel = None
+        gc.collect()
+    finally:
+        if deadline:
+            deadline.cancel()
+            deadline.join()
+
+
 @contextmanager
 def application():
     import pythoncom
@@ -126,6 +148,7 @@ def application():
     import win32process
     pythoncom.CoInitialize()
     excel, job, process = None, None, None
+    assigned = False
     prior = set(win32process.EnumProcesses())
     try:
         try:
@@ -142,6 +165,7 @@ def application():
         win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
         process = win32api.OpenProcess(0x0100 | 0x0001, False, pid)
         win32job.AssignProcessToJobObject(job, process)
+        assigned = True
         excel.Visible = False
         excel.DisplayAlerts = False
         excel.ScreenUpdating = False
@@ -152,18 +176,16 @@ def application():
             raise ValueError('原生 Excel 操作最低需要 Excel 2010。')
         yield excel
     finally:
-        if excel is not None:
-            try:
-                excel.Quit()
-            except Exception:
-                pass
-        excel = None
-        gc.collect()
-        if job is not None:
-            job.Close()  # Also terminates only this dedicated Excel on worker timeout.
-        if process is not None:
-            process.Close()
-        pythoncom.CoUninitialize()
+        try:
+            if excel is not None:
+                _quit_private(excel, job if assigned else None)
+        finally:
+            if job is not None:
+                job.Close()  # PyHANDLE.Close is idempotent.
+            excel = None
+            if process is not None:
+                process.Close()
+            pythoncom.CoUninitialize()
 
 
 def capabilities(excel):
@@ -182,14 +204,20 @@ def capabilities(excel):
                 note='Modern functions are probed, not inferred from version 16. Default output uses Excel 2010 formulas and classic native PivotTables. Compatible transforms write values; they do not emulate dynamic spill formulas, Power Query, Power Pivot, Python in Excel or Copilot.')
 
 
-def info(workspace_id):
+def info(workspace_id, properties=''):
     files.workspace(workspace_id)
+    if properties:
+        return excel_objects.schema(properties)
     with application() as excel:
         book = excel.Workbooks.Add(-4167)
         try:
             return capabilities(excel)
         finally:
-            book.Close(False)
+            try:
+                book.Close(False)
+            finally:
+                # Drop child automation proxies before Quit/CoUninitialize.
+                book = excel = None
 
 
 def safe_value(value):
@@ -209,35 +237,43 @@ def read(workspace_id, file_id, sheet='', cell_range='', max_rows=50, max_column
         raise ValueError('请使用 XLSX/XLSM，或先用 workspace_analyze 保存为 XLSX 底稿。')
     if type(max_rows) is not int or not 1 <= max_rows <= 100 or type(max_columns) is not int or not 1 <= max_columns <= 50:
         raise ValueError('读取预览限制为 100 行、50 列。')
-    with files.checked_zip(path):
-        pass
+    import workspace_strings
+    with files.checked_zip(path,stream='xl') as archive:
+        large=sum(info.file_size for info in archive.infolist())>8*1024*1024
     with __import__('contextlib').ExitStack() as stack:
-        book = stack.enter_context(files.workbook(path,read_only=False))
-        cached = stack.enter_context(files.workbook(path,data_only=True))
-        sheets = [dict(name=ws.title, rows=ws.max_row, columns=ws.max_column, tables=list(ws.tables),
-                       pivots=[dict(name=p.name, range=p.location.ref, cache_source=p.cache.cacheSource.worksheetSource.ref if p.cache and p.cache.cacheSource.worksheetSource else None) for p in ws._pivots], charts=len(ws._charts)) for ws in book]
+        book = stack.enter_context(files.workbook(path,read_only=large))
+        sheets = [workspace_strings.describe(ws,book._archive,files.xml) for ws in book] if large else [dict(name=ws.title, rows=ws.max_row, columns=ws.max_column, tables=list(ws.tables),
+                       pivots=[dict(name=p.name, range=p.location.ref, cache_source=p.cache.cacheSource.worksheetSource.ref if p.cache and p.cache.cacheSource.worksheetSource else None,
+                                    # Excel RowGrand controls the totals column at the right of each row.
+                                    row_grand=p.colGrandTotals, column_grand=p.rowGrandTotals,
+                                    style=p.pivotTableStyleInfo.name if p.pivotTableStyleInfo else None) for p in ws._pivots],
+                       charts=len(ws._charts),pivot_charts=[dict(index=i,source=re.sub(r'^\[[^\]]+\]','',c.pivotSource.name)) for i,c in enumerate(ws._charts,1) if getattr(c,'pivotSource',None)]) for ws in book]
         result = dict(file_id=file_id, name=path.name, revision=stamp, sheets=sheets)
         if sheet or cell_range:
             selected = sheet or book.sheetnames[0]
             if selected not in book.sheetnames:
                 raise ValueError('工作表不存在。')
-            ws, values = book[selected], cached[selected]
-            requested = cell_range or f'A1:{openpyxl.utils.get_column_letter(min(ws.max_column, MAX_COLUMNS))}{min(ws.max_row, MAX_ROWS)}'
+            ws = book[selected]
+            requested = cell_range or f'A1:{openpyxl.utils.get_column_letter(min(ws.max_column or max_columns, MAX_COLUMNS))}{min(ws.max_row or max_rows, MAX_ROWS)}'
             c1, r1, c2, r2 = bounds(requested)
             end_row, end_col = min(r2, r1+max_rows-1), min(c2, c1+max_columns-1)
             rows, formulas, errors = [], [], []
             # Iterate the streaming XML once, including for ranges far down a sheet.
-            stream = values.iter_rows(min_row=r1, max_row=end_row, min_col=c1, max_col=end_col)
-            for r, cached_row in enumerate(stream, r1):
+            if large:
+                stream=workspace_strings.range_rows(ws,c1,r1,end_col,end_row)
+            else:
+                cached=stack.enter_context(files.workbook(path,data_only=True))
+                region=dict(min_row=r1,max_row=end_row,min_col=c1,max_col=end_col)
+                stream=zip(ws.iter_rows(**region),cached[selected].iter_rows(**region))
+            for raw, cached_row in stream:
                 row = []
-                for c, cached_cell in enumerate(cached_row, c1):
-                    cell = ws.cell(r, c)
+                for cell,cached_cell in zip(raw,cached_row,strict=True):
                     v = safe_value(cached_cell.value if cell.data_type == 'f' else cell.value)
                     row.append(v[:500] if isinstance(v, str) else v)
                     if cell.data_type == 'f':
                         formulas.append(dict(cell=cell.coordinate, formula=getattr(cell.value,'text',cell.value)))
                     if cached_cell.data_type == 'e':
-                        errors.append(dict(cell=cell.coordinate, error=cached_cell.value))
+                        errors.append(dict(cell=cached_cell.coordinate, error=cached_cell.value))
                 rows.append(row)
             result.update(sheet=selected, requested_range=requested, returned_range=f'{openpyxl.utils.get_column_letter(c1)}{r1}:{openpyxl.utils.get_column_letter(end_col)}{end_row}',
                           values=rows, formulas=formulas, errors=errors, truncated=end_row<r2 or end_col<c2,
@@ -293,7 +329,7 @@ def table_data(book, item, prefix=''):
     headers = rows[0]
     if not headers or any(not isinstance(h, str) or not h.strip() for h in headers) or len({h.casefold() for h in headers}) != len(headers):
         raise ValueError('表格首行须为不重复的非空文本列名。')
-    return headers, [dict(zip(headers, row)) for row in rows[1:]]
+    return headers, [dict(zip(headers, row,strict=True)) for row in rows[1:]]
 
 
 def key(value, case_sensitive=False):
@@ -413,7 +449,7 @@ def import_range(workspace_id, book, item):
     c1, r1, c2, r2 = bounds(item['source_range'])
     name = item['source_sheet']
     values, formula_count = [], 0
-    with files.checked_zip(path), ExitStack() as stack:
+    with files.checked_zip(path,stream='xl'), ExitStack() as stack:
         sources = []
         for cached in (False, True):
             source = stack.enter_context(files.workbook(path,data_only=cached))
@@ -423,9 +459,9 @@ def import_range(workspace_id, book, item):
             if r1 > (sheet.max_row or 0) or c1 > (sheet.max_column or 0):
                 raise ValueError('来源区域不在已用区域内。')
             sources.append(sheet.iter_rows(min_row=r1, max_row=r2, min_col=c1, max_col=c2))
-        for raw, cached in zip(*sources):
+        for raw, cached in zip(*sources,strict=True):
             row = []
-            for original, cell in zip(raw, cached):
+            for original, cell in zip(raw, cached,strict=True):
                 if cell.data_type == 'e':
                     raise ValueError('来源含 Excel 错误值：' + cell.coordinate)
                 if original.data_type == 'f':
@@ -562,6 +598,7 @@ def execute(book, excel, item, compatibility, available):
         return dict(op=op, sheet=target.Name, range=address, rows=len(rows), columns=out_headers, preview=rows[:10], preview_complete=len(rows)<=10,
                     note='Compatible computed values; refresh by rerunning this action when source data changes.')
     elif op == 'pivot':
+        excel_objects.keys(item,'op source_sheet source_range target_sheet target_cell name rows columns filters values grand_totals layout subtotals repeat_labels sort_by style properties')
         headers, _ = table_data(book, dict(sheet=item['source_sheet'], range=item['source_range']))
         row_fields, column_fields, page_fields = item.get('rows', []), item.get('columns', []), item.get('filters', [])
         fields = row_fields+column_fields+[f['field'] for f in page_fields]
@@ -592,12 +629,13 @@ def execute(book, excel, item, compatibility, available):
         pivot.RowAxisLayout(1)
         pivot.RowGrand, pivot.ColumnGrand = bool(item.get('grand_totals', True)), bool(item.get('grand_totals', True))
         pivot.ManualUpdate = False
-        for f in page_fields:
-            if 'value' in f: pivot.PivotFields(f['field']).CurrentPage = str(f['value'])
         cache.RefreshOnFileOpen = False
         pivot.RefreshTable()
-        return dict(op=op, name=name, sheet=destination.Name, range=pivot.TableRange2.Address.replace('$',''), native=True, pivot_version=4,
-                    note='Native Excel 2010 PivotTable with saved cache; adjustable and refreshable in Excel. Use refresh_pivot with a new source range after adding rows.')
+        return excel_objects.configure_pivot(pivot,item)
+    elif op == 'pivot_edit':
+        excel_objects.keys(item,'op sheet name filters grand_totals layout subtotals repeat_labels sort_by style properties')
+        pivot=worksheet(book,item['sheet']).PivotTables(item['name'])
+        return excel_objects.configure_pivot(pivot,item)
     elif op == 'refresh_pivot':
         ws = worksheet(book, item['sheet'])
         pivot = ws.PivotTables(item['name'])
@@ -609,17 +647,8 @@ def execute(book, excel, item, compatibility, available):
             pivot.ChangePivotCache(book.PivotCaches().Create(1, source_address, 4))
         pivot.PivotCache().Refresh()
         pivot.RefreshTable()
-    elif op == 'chart':
-        ws = worksheet(book, item['sheet'])
-        bounds(item['range'])
-        types = {'column':51, 'bar':57, 'line':4, 'pie':5, 'scatter':-4169, 'area':1}
-        if item.get('type','column') not in types: raise ValueError('图表支持 column/bar/line/pie/scatter/area。')
-        target = target_sheet(book, item.get('target_sheet', item['sheet']))
-        chart = target.ChartObjects().Add(320, 20, 600, 340).Chart
-        chart.SetSourceData(ws.Range(item['range']))
-        chart.ChartType = types[item.get('type','column')]
-        chart.HasTitle = True
-        chart.ChartTitle.Text = str(item.get('title','分析图表'))[:100]
+    elif op in ('chart','pivot_chart','chart_edit'):
+        return excel_objects.chart(book,item,worksheet,target_sheet,bounds)
     else:
         raise ValueError('未知 Excel 操作：' + str(op))
     return dict(op=op, completed=True)
@@ -642,12 +671,16 @@ def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', exp
     source, stamp, provenance = None, None, None
     if file_id:
         source, stamp = files.validated(workspace_id,file_id,expected_revision)
-        provenance = dict(file_id=file_id,name=source.name,revision=stamp,sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+        with source.open('rb') as stream:
+            provenance = dict(file_id=file_id,name=source.name,revision=stamp,sha256=hashlib.file_digest(stream,'sha256').hexdigest())
     try:
         with application() as excel:
             probe = excel.Workbooks.Add(-4167)
-            caps = capabilities(excel)
-            probe.Close(False)
+            try:
+                caps = capabilities(excel)
+            finally:
+                probe.Close(False)
+                probe = None
             if source:
                 check_input(source,compatibility,caps['modern_functions'])
                 shutil.copyfile(source,temporary)
@@ -698,7 +731,13 @@ def edit(workspace_id, actions, file_id='', output_name='Excel分析底稿', exp
                 book.CheckCompatibility = False
                 book.SaveAs(str(temporary),51,Missing,Missing,False,False,1,Missing,False)
             finally:
-                book.Close(False)
+                # Late Release calls against an already closing Excel server
+                # can stall the calling apartment. Close only our private book.
+                audit = ws = None
+                try:
+                    book.Close(False)
+                finally:
+                    book = excel = None
         if source:
             files.validated(workspace_id,file_id,stamp)
         for transfer in imports:

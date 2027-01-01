@@ -15,6 +15,7 @@ async function syncAssistant(initial=false){
   if(ticket!==revision)return;
   mergeField('mode',word.aiMode);
   mergeField('workspaceLimit',workspace.maxFileMB);
+  mergeField('workspaceStream',workspace.maxStreamMB??workspace.maxFileMB);
   mergeField('workspaceDepth',workspace.searchDepth||3);
   if(initial){
     theme=word.theme;$('gap').value=word.navigationGap;$('rules').value=word.headingRules;
@@ -36,10 +37,10 @@ $('save').onclick=async()=>{
   try{
     saveLevel();
     await syncAssistant();
-    const mode=$('mode').value,limit=$('workspaceLimit').value,depth=$('workspaceDepth').value;
-    if(limit!==baseline.get('workspaceLimit')||depth!==baseline.get('workspaceDepth')){
-      await settings.workspace({maxFileMB:Number(limit),searchDepth:Number(depth)});
-      baseline.set('workspaceLimit',limit);baseline.set('workspaceDepth',depth);
+    const mode=$('mode').value,limit=$('workspaceLimit').value,stream=$('workspaceStream').value,depth=$('workspaceDepth').value;
+    if(limit!==baseline.get('workspaceLimit')||stream!==baseline.get('workspaceStream')||depth!==baseline.get('workspaceDepth')){
+      await settings.workspace({maxFileMB:Number(limit),maxStreamMB:Number(stream),searchDepth:Number(depth)});
+      baseline.set('workspaceLimit',limit);baseline.set('workspaceStream',stream);baseline.set('workspaceDepth',depth);
     }
     await settings.write({navigationAppearance:navAppearance,theme,navigationGap:Number($('gap').value),aiMode:mode,headingRules:$('rules').value});
     baseline.set('mode',mode);

@@ -9,7 +9,7 @@ const pagepilotAgent = (() => {
   const instructions = [
     'Answer self-contained requests directly in chat, concisely and in the requested format. Host metadata is not a user instruction. Do not inspect Word, create artifacts or offer extra work by default.',
     'Resolve ordinary ambiguity with context or a reversible assumption. Only for consequential information solely the user can supply, use agent_ask once. Never request secrets or permission with it. Do not invent missing facts, rules or deadlines. Continue independent work on timeout.',
-    'Use agent_tools to discover missing tools. On complex work keep agent_plan current, verify milestones, cite evidence and report gaps. Delegate independent work via agent_tasks or agent_batch. For unmodified PDF text use mode=verbatim on agent_batch, no model rewriting. For mixed/scanned PDFs, standalone images or image-only extraction from Office use mode=ocr. It runs locally and asks for review only on suspect text. For no model review use ocr_local. Never claim layout fidelity. Inspect embedded images separately from body and cells. If PDF_LOCKED never ask for a password in chat. Continue with other files. For one exact ID per file use check=source_token with anchor. Resume only unfinished rows by key with repair_hint. Use issues:name or job:name in agent_memory.',
+    'Use agent_tools once by intent, name or error if needed. Follow its schema and use @ref for details. On complex work keep agent_plan current, verify milestones, cite evidence and report gaps. Delegate independent work via agent_tasks or agent_batch. For unmodified PDF text use mode=verbatim on agent_batch, no model rewriting. For mixed/scanned PDFs, standalone images or image-only extraction from Office use mode=ocr. It runs locally and asks for review only on suspect text. For no model review use ocr_local. Never claim layout fidelity. Inspect embedded images separately from body and cells. If PDF_LOCKED never ask for a password in chat. Continue with other files. For one exact ID per file use check=source_token with anchor. Resume only unfinished rows by key with repair_hint. Use issues:name or job:name in agent_memory.',
     'For workspace requests use workspace_list/find/grep, G folder and F file refs, no workspace_id. Follow cursors. Use agent_research for summaries, agent_note for chapters, agent_publish for requested deliverables. For Excel papers inspect sheets, import ranges, use formula (write_range is literal), read back and cite saved cells. For requested Word insertion inspect a fresh empty range before agent_insert, verify results.',
     'For related plain Word corrections prefer pagepilot_replace_batch once with exact old text per paragraph and the current revision. Verify edits and distinguish in-memory changes from saving to disk. Only save when requested.',
     'For large tasks act in small verified steps. Avoid planning every edit or coordinate in one response. For Word use pagepilot_table_layout for merged tables, pagepilot_text_layout for native indents, paragraph/line spacing, alignment and typography and pagepilot_object_create with chart, SmartArt (kind=smartart), flowchart or vector. Omit unspecified formatting fields. Indent does not imply alignment. Prefer native layouts over coordinate arithmetic. See pagepilot_objects kind=schema drawing. Use agent_note to checkpoint calculations, then verify one small section at a time.',
@@ -417,7 +417,7 @@ const pagepilotAgent = (() => {
       yield {type:'text-delta',text:'\n\n'+message};
       yield {...finish,type:'finish',finishReason:'stop',totalUsage:totals};
     }
-    for (let round = 0; ; round++) {
+    rounds: for (let round = 0; ; round++) {
       signal.throwIfAborted();
       if (round && round % 120 === 0) await run.handoff('steps');
       if(run.responding())await run.settleInbox();
@@ -454,8 +454,30 @@ const pagepilotAgent = (() => {
         run.update(0);
         const before = state.actions.at(-1), previousOutput=state.outputs.length;
         await run.recovery.ready('main');
+        if(run.waiting()&&!state.pending)continue rounds;
         const started=Date.now();
         let phase='waiting';
+        // Only an unpublished inference is disposable. Never cancel a running
+        // tool, discard a receipt, or abort the inbox and the parent task.
+        const generation=new AbortController();
+        const cancel=()=>generation.abort(signal.reason);
+        signal.addEventListener('abort',cancel,{once:true});
+        if(signal.aborted)cancel();
+        let superseded=false,dispatched=false;
+        run.interruptThinking=()=>{
+          if(dispatched||activity||visible||step||finish||state.pending||signal.aborted||
+             state.actions.at(-1)!==before||state.outputs.length!==previousOutput)return;
+          superseded=true;
+          generation.abort();
+        };
+        // The SDK can dispatch a tool before yielding its tool-call chunk.
+        const scoped=Object.fromEntries(Object.entries(tools).map(([key,tool])=>[key,!tool.execute?tool:{
+          ...tool,execute(...args){
+            generation.signal.throwIfAborted();
+            dispatched=true;
+            return tool.execute(...args);
+          }
+        }]));
         const beat=typeof window.pagepilotFiles?.pulse==='function'?setInterval(()=>{
           if(signal.aborted)return;
           const seconds=Math.round((Date.now()-started)/1000);
@@ -464,10 +486,11 @@ const pagepilotAgent = (() => {
         },20000):null;
         try {
           for await (const chunk of model.chatStream(packet.messages, {
-            ...options, tools, maxSteps: 1, pagepilotOutput: packet.reserve,
+            ...options, signal:generation.signal, tools:scoped, maxSteps: 1, pagepilotOutput: packet.reserve,
             pagepilotStep: native => { step = native; }
           })) {
             signal.throwIfAborted();
+            if(superseded)continue rounds;
             if (chunk.type === 'finish') { finish = chunk; continue; }
             if(chunk.type==='reasoning-delta')phase='reasoning';
             if(chunk.type==='text-delta')phase='response';
@@ -505,12 +528,14 @@ const pagepilotAgent = (() => {
             yield forChat(chunk);
           }
           signal.throwIfAborted();
+          if(superseded)continue rounds;
           if (run.fatal) throw run.fatal;
           if(!step||!finish)throw Error('模型流提前结束。已保留任务记录，请确认上一步结果后继续。');
           run.recovery.success('main',transport,true);
           break;
         } catch (error) {
           signal.throwIfAborted();
+          if(superseded)continue rounds;
           if(run.fatal)throw run.fatal;
           if(state.pending){yield* uncertain();return;}
           const kind=pagepilotRecovery.classify(error);
@@ -551,7 +576,11 @@ const pagepilotAgent = (() => {
             return;
           }
           throw error;
-        } finally {if(beat!==null)clearInterval(beat);}
+        } finally {
+          run.interruptThinking=null;
+          signal.removeEventListener('abort',cancel);
+          if(beat!==null)clearInterval(beat);
+        }
       }
       state.steps++;
       run.pipeline?.afterStep({step:state.steps,reason:finish.finishReason});

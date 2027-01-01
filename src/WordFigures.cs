@@ -20,71 +20,73 @@ namespace PagePilot {
    Require(!"=+-@".Contains(s.TrimStart()[0]));
    return s;
   }
+  static void PopulateWorkbook(dynamic chart,string[] names,object[] labels,double[][] values,bool scatter){
+   dynamic book;
+   try{using(new WordTiming("chart.book"))book=chart.ChartData.Workbook;}
+   catch(System.Runtime.InteropServices.COMException){
+    using(new WordTiming("chart.activate")){chart.ChartData.Activate();book=chart.ChartData.Workbook;}
+   }
+   using(var sheet=new ChartBook((object)book)){
+    using var sheetTimer=new WordTiming("chart.data");
+    sheet.Clear();
+    int end=labels.Length+1;
+    string col=((char)('A'+names.Length)).ToString();
+    var cells=new object[end,names.Length+1];
+    for(int j=0;j<names.Length;j++)cells[0,j+1]=names[j];
+    for(int i=0;i<labels.Length;i++){
+     cells[i+1,0]=labels[i];
+     for(int j=0;j<names.Length;j++)cells[i+1,j+1]=values[j][i];
+    }
+    if(!scatter)sheet.Range("A1","A"+end).NumberFormat="@";
+    sheet.Range("A1",col+"1").NumberFormat="@";
+    sheet.Range("A1",col+end).Value2=cells;
+    chart.SetSourceData(sheet.Source(col,end),2);
+    sheet.Save=true;
+   }
+  }
   internal static Action Prepare(dynamic doc,dynamic range,string kind,Args p){
    Require((int)range.Tables.Count==0&&range.ParentContentControl==null);
    if((int)doc.CompatibilityMode<12)throw new NotSupportedException("请使用支持原生图形的 Open XML 文档。");
    if(kind=="smartart")return SmartArt(doc,range,p);
    if(kind=="flowchart"||kind=="vector")return Drawing(doc,range,kind,p);
-   var types=new Dictionary<string,int>{{"column",51},{"line",4},{"pie",5},{"bar",57}};
-   int type=types[p.ContainsKey("type")?(string)p["type"]:"column"];
+   string kindName=p.ContainsKey("type")?(string)p["type"]:"column";
+   int type=ChartTypes[kindName];
+   bool scatter=type==-4169,combo=kindName=="combo";
    string title=p.ContainsKey("title")?Text(p["title"],160):"";
-   var labels=((ArrayList)p["categories"]).Cast<object>().Select(Label).ToArray();
+   var labels=Categories(p,scatter);
    var series=((ArrayList)p["series"]).Cast<Args>().ToArray();
    Require(labels.Length>=1&&labels.Length<=256&&series.Length>0&&series.Length<=(type==5?1:8));
+   Require(!combo||series.Length>=2);
    string[] names=series.Select(s=>Label(s["name"])).ToArray();
-   var values=series.Select(s=>((ArrayList)s["values"]).Cast<object>().Select(x=>{
-    Require(x is int||x is long||x is double||x is decimal);
-    double n=Convert.ToDouble(x,CultureInfo.InvariantCulture);Require(Math.Abs(n)<=1e100);return n;
-   }).ToArray()).ToArray();
+   var values=series.Select(Numbers).ToArray();
    Require(values.All(v=>v.Length==labels.Length));
+   var format=ChartFormat(p,type,series.Length,combo,true);
    int major=(int)double.Parse((string)doc.Application.Version,CultureInfo.InvariantCulture);
    return ()=>{
     // Only the new internal chart has a workbook we own. Never activate an
     // existing embedding, follow a link or use Excel.ActiveWorkbook.
-    dynamic inline=major>=15?doc.InlineShapes.AddChart2(-1,type,range,true):doc.InlineShapes.AddChart(type,range);
+    var package=major>=15&&(int)doc.CompatibilityMode>=14&&!(bool)doc.TrackRevisions
+     ?ChartPackage.Build(kindName,names,labels,values):null;
+    dynamic inline;
+    if(package!=null)inline=package.Insert((object)doc,(object)range);
+    else using(new WordTiming("chart.add"))inline=major>=15?doc.InlineShapes.AddChart2(-1,type,range,true):doc.InlineShapes.AddChart(type,range);
     dynamic chart=inline.Chart;
     if((bool)chart.ChartData.IsLinked)throw new InvalidOperationException("拒绝外链图表。");
-    dynamic book;
-    try{book=chart.ChartData.Workbook;}
-    catch(System.Runtime.InteropServices.COMException){
-     chart.ChartData.Activate();book=chart.ChartData.Workbook;
-    }
-    bool ready=false;
-    try{
-     dynamic sheet=book.Worksheets[1];
-     sheet.UsedRange.ClearContents();
-     int end=labels.Length+1;
-     string col=((char)('A'+series.Length)).ToString();
-     var cells=new object[end,series.Length+1];
-     for(int j=0;j<names.Length;j++)cells[0,j+1]=names[j];
-     for(int i=0;i<labels.Length;i++){
-      cells[i+1,0]=labels[i];
-      for(int j=0;j<names.Length;j++)cells[i+1,j+1]=values[j][i];
-     }
-     sheet.Range["A1","A"+end].NumberFormat="@";sheet.Range["A1",col+"1"].NumberFormat="@";
-     sheet.Range["A1",col+end].Value2=cells;
-     chart.SetSourceData("='"+((string)sheet.Name).Replace("'","''")+"'!$A$1:$"+col+"$"+end,2);
-     ready=true;
-    }finally{
-     // This is the workbook of the chart we just inserted. No application
-     // shutdown or access to the user's other workbooks.
-     book.Close(ready);
-    }
-    chart.HasLegend=names.Length>1||type==5;
+    if(package==null)PopulateWorkbook((object)chart,names,labels,values,scatter);
+    using var verifyTimer=new WordTiming("chart.formatAndVerify");
+    chart.HasLegend=names.Length>1||type==5||type==-4120;
     chart.HasTitle=title.Length>0;if(title.Length>0)chart.ChartTitle.Text=title;
+    if(combo){
+     dynamic line=chart.SeriesCollection(series.Length);
+     line.ChartType=4;line.AxisGroup=2;
+     Require((int)line.ChartType==4&&(int)line.AxisGroup==2);
+    }
+    format(chart);
     Require((int)chart.SeriesCollection().Count==series.Length);
     for(int j=0;j<series.Length;j++){
-     dynamic s=chart.SeriesCollection(j+1);
-     Require((string)s.Name==names[j]);
-     // VARIANT SAFEARRAYs from Word commonly start at 1, not 0.
-     object data=s.Values;
-     Array numbers=data as Array;
-     Require(numbers!=null&&numbers.Rank==1&&numbers.Length==labels.Length);
-     for(int i=0;i<labels.Length;i++){
-      double n=Convert.ToDouble(numbers.GetValue(numbers.GetLowerBound(0)+i),CultureInfo.InvariantCulture);
-      Require(Math.Abs(n-values[j][i])<=Math.Max(1,Math.Abs(n))*1e-12);
-     }
+     VerifySeries(chart.SeriesCollection(j+1),names[j],values[j],labels);
     }
+    RememberChart((object)doc,(object)inline,(object)chart,package);
    };
   }
  }

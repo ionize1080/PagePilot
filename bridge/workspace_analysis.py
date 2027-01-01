@@ -9,7 +9,6 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import hashlib
 import json
 import operator
-from pathlib import Path
 import re
 import uuid
 import workspace_files as files
@@ -84,11 +83,10 @@ def formula(expression, columns):
 
 
 def load_table(path, sheet, header_row):
-    import openpyxl
     source_formulas = []
     ext = files.office_type(path)
     if ext in {'.xlsx', '.xlsm'}:
-        with files.checked_zip(path):
+        with files.checked_zip(path,stream='xl'):
             pass
         with files.workbook(path) as book:
             if sheet and sheet not in book.sheetnames:
@@ -148,7 +146,7 @@ def load_table(path, sheet, header_row):
 def analyze(workspace_id, file_id='', sheet='', header_row=1, columns=None, rows=None, calculations=None,
             filters=None, group_by=None, pivot_column='', metrics=None, missing='error', output_name='分析底稿',
             expected_revision=None, *, _publication=None):
-    workspace = files.workspace(workspace_id)
+    files.workspace(workspace_id)
     if type(header_row) is not int or header_row < 1 or missing not in ('error', 'skip'):
         raise ValueError('表头行号或空值处理方式无效。')
     calculations, filters, group_by, metrics = calculations or [], filters or [], group_by or [], metrics or []

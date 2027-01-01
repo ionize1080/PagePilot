@@ -55,7 +55,9 @@ window.pagepilotTaskPanel = host => {
     '#agent-clear{color:var(--muted)}#agent-controls button{min-height:28px;padding:5px 9px;font-size:11px}',
     '#agent-pause,#agent-resume{background:#147961;color:white}#agent-pause:hover,#agent-resume:hover{background:#10614e}#agent-help{line-height:1.45;margin-top:8px}',
     '#agent-run{height:30px;white-space:nowrap;min-height:0;padding:3px 6px;font-size:12px;gap:4px;border-radius:9px;color:var(--muted);position:relative}',
-    '#trigger{border-color:transparent}#trigger:hover,#agent-run:hover{background:var(--low)}@media(max-width:335px){#agent-run{font-size:0;gap:0}#trigger{padding-inline:4px}}',
+    '#trigger{border-color:transparent;position:relative}#trigger:hover,#agent-run:hover{background:var(--low)}',
+    '#badge{position:absolute;top:-5px;right:0;min-width:15px;line-height:15px;padding:0 3px;border-radius:8px;font-size:10px;background:var(--blue);color:var(--surface);box-shadow:0 0 0 1px var(--surface);pointer-events:none}',
+    '@container pp-composer (max-width:410px){#trigger,#agent-run{font-size:0;gap:0;width:32px;padding:0}#badge{right:-2px;top:-6px}}',
     '#agent-run.live{color:var(--blue);background:var(--hover)}#agent-run.live:after{content:"";position:absolute;right:2px;top:2px;width:6px;height:6px;border-radius:50%;background:#1ca47e}',
     '@media(max-height:520px){#agent-help,#panel.agent-view header .subtitle{display:none}#panel.agent-view header{padding-top:5px;padding-bottom:4px}#agent-controls{margin-top:3px;padding-top:3px}}',
     '@media(max-width:380px){#agent{margin-inline:9px}#agent-list summary{font-size:11px}.overview{padding:10px}}'

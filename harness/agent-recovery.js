@@ -185,7 +185,7 @@ const pagepilotRecovery=(()=>{
       if(code==='STYLE')return {type:'input',message:'此对象不支持样式属性 '+message.split('@').at(-1)+'，未提交。',next:'核对 schema.drawing.style 和当前对象，只对支持的属性重拟操作。'};
       if(['INVALID','UNSUPPORTED'].includes(code)){
         const reason={
-          word_live_insert_paragraphs:'明确目标段落序号（从 0 开始）或唯一目标文字。每项一段，表格内请使用单元格工具。',
+          word_live_insert_paragraphs:'追加用 position=end 且省略定位参数。前插或后插用从 0 开始的段号或唯一目标文字。省略 filename。每项一段，样式可用 Normal、Heading 1–9、Title、Subtitle 或 Caption。',
           word_live_add_table:'检查 rows、cols 和二维 data 的大小，position 用 end、start 或表格外的字符偏移。autofit 用 window、content 或 fixed。',
           word_live_format_table:'重新读取表格，核对从 1 开始的表号、行列及样式。合并表避免指定整列宽度。',
           pagepilot_table_layout:'核对物理单元格、标题行数和公式目标。公式只写入空单元格。',

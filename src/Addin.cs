@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Office=Microsoft.Office.Core;
@@ -49,7 +50,7 @@ namespace PagePilot {
     aiPane.Visible=true;aiControl.Attach(aiHandle);
    }else if(aiPane!=null){aiControl.Detach();aiPane.Visible=false;}
   }
-  private object ApprovalState(){object current=App.Documents.Count==0?null:(object)App.ActiveDocument;if(!object.Equals(approvalDocument,current))AutoApprove=false;return new{automatic=AutoApprove,mode=AiMode,revision=++stateRevision};}
+  private object ApprovalState(){object current=App.Documents.Count==0?null:(object)App.ActiveDocument;if(!object.Equals(approvalDocument,current)){AutoApprove=false;nextVersion=null;}if(current==null)WordSnapshot.Reset();return new{automatic=AutoApprove,mode=AiMode,revision=++stateRevision};}
   private NamedPipeServerStream listener;
   private volatile bool stopping;
   private Process chat;private Stopwatch assistantStartup;internal readonly Dictionary<string,double> AssistantMetrics=new Dictionary<string,double>();
@@ -69,7 +70,7 @@ namespace PagePilot {
   public void OnBeginShutdown(ref Array custom){Log("OnBeginShutdown");Shutdown();}
   public void OnStartupComplete(ref Array custom){Log("OnStartupComplete");}
   public void OnAddInsUpdate(ref Array custom){}
-  private void Shutdown(){HostHealth.Reset(typeof(Connect).Assembly.Location,typeof(Connect).Assembly.GetName().Version.ToString());stopping=true;aiControl?.Detach();try{if(settingsProcess!=null&&!settingsProcess.HasExited)settingsProcess.CloseMainWindow();}catch{}listener?.Dispose();listener=null;try{if(chat!=null&&!chat.HasExited)chat.CloseMainWindow();}catch{} Dispatcher?.Dispose();panes.Clear();documentIds.Clear();Current=null;Log("Shutdown completed");}
+  private void Shutdown(){WordSnapshot.Reset();nextVersion=null;responseDigest=null;HostHealth.Reset(typeof(Connect).Assembly.Location,typeof(Connect).Assembly.GetName().Version.ToString());stopping=true;aiControl?.Detach();try{if(settingsProcess!=null&&!settingsProcess.HasExited)settingsProcess.CloseMainWindow();}catch{}listener?.Dispose();listener=null;try{if(chat!=null&&!chat.HasExited)chat.CloseMainWindow();}catch{} Dispatcher?.Dispose();panes.Clear();documentIds.Clear();Current=null;Log("Shutdown completed");}
   public void CTPFactoryAvailable(Office.ICTPFactory value){factory=value;Log("CTPFactoryAvailable");}
   public string GetCustomUI(string ribbonId)=>@"<customUI xmlns='http://schemas.microsoft.com/office/2009/07/customui' onLoad='RibbonLoaded'><ribbon><tabs><tab id='PagePilot' label='PagePilot'><group id='ppTools' label='文档增强'><button id='ppAI' label='AI 助手' getImage='RibbonImage' size='large' onAction='OpenAI'/><button id='ppRegex' label='正则查找替换' getImage='RibbonImage' size='large' onAction='OpenRegex'/><button id='ppNav' label='自动导航' getImage='RibbonImage' size='large' onAction='OpenNavigation'/><button id='ppSettings' label='设置' getImage='RibbonImage' size='large' onAction='OpenSettings'/></group></tab></tabs></ribbon></customUI>";
   public void OpenAI(Office.IRibbonControl c){if(Dispatcher.InvokeRequired){Dispatcher.Invoke(new Action(()=>OpenAI(c)));return;}try{LaunchChat();}catch(Exception e){MessageBox.Show(e.Message,"PagePilot");}}
@@ -126,9 +127,25 @@ namespace PagePilot {
     var req=Json().Deserialize<Dictionary<string,object>>(b.ToString());
     if(!req.TryGetValue("token",out var token)||!FixedEquals(Convert.ToString(token),Token))throw new Exception("Unauthorized");
     object result=null;Exception fault=null;string action=Convert.ToString(req["action"]);var watch=Stopwatch.StartNew();string logLevel=new[]{"ping","identity","binding","metric"}.Contains(action)?"debug":"info";if(action!="ping")RuntimeLog.Write("host","request.begin",action,logLevel);
-    Dispatcher.Invoke(new Action(()=>{try{result=Handle(req);}catch(Exception e){fault=e;}}));
+    // Parse nested bridge payloads on the pipe worker. Never move a Word
+    // object off its STA. The response writer also runs off that thread.
+    if((action=="native"||action=="approve"&&req.ContainsKey("autoCheck"))&&req.TryGetValue("arguments",out var encoded)&&encoded is string json)
+     req["arguments"]=Json().Deserialize<Dictionary<string,object>>(json);
+    Task<string> pending=null;
+    var queue=new WordTiming("host.queue");
+    Dispatcher.Invoke(new Action(()=>{
+     queue.Dispose();
+     using var timing=new WordTiming("host.sta");
+     bool outer=Serving;var outerDigest=responseDigest;
+     try{Serving=true;responseDigest=null;result=Handle(req);pending=responseDigest;}catch(Exception e){fault=e;}
+     finally{Serving=outer;responseDigest=outerDigest;}
+    }));
+    if(pending!=null)try{
+     using var timing=new WordTiming("host.finishDigest");
+     if(!pending.Wait(3000))Log("snapshot.receipt.pending");
+    }catch(AggregateException){Log("snapshot.receipt.failed");}
     if(action!="ping"||fault!=null||watch.ElapsedMilliseconds>=1000)RuntimeLog.Write("host",fault==null?"request.completed":"request.failed",action+" ms="+watch.ElapsedMilliseconds+(fault==null?"":" type="+fault.GetType().FullName+" stack="+fault.StackTrace),fault==null?logLevel:"error");
-    writer.WriteLine(Json().Serialize(fault==null?new{result,error=(string)null}:new{result=(object)null,error=fault.Message}));
+    using(new WordTiming("host.reply"))writer.WriteLine(Json().Serialize(fault==null?new{result,error=(string)null}:new{result=(object)null,error=string.IsNullOrWhiteSpace(fault.Message)?fault.GetType().Name:fault.Message}));
    }
   }catch(Exception e){Log("Bridge: "+e.GetType().Name);}}}
   private static bool FixedEquals(string a,string b){if(a==null||b==null||a.Length!=b.Length)return false;int d=0;for(int i=0;i<a.Length;i++)d|=a[i]^b[i];return d==0;}
@@ -139,14 +156,36 @@ namespace PagePilot {
    if(action=="context")return ReadContext(req.ContainsKey("start")?Convert.ToInt32(req["start"]):1,
      req.ContainsKey("count")?Convert.ToInt32(req["count"]):80,req.ContainsKey("offset")?Convert.ToInt32(req["offset"]):0,
      req.ContainsKey("max_chars")?Convert.ToInt32(req["max_chars"]):12000,req.ContainsKey("expected_revision")?Convert.ToString(req["expected_revision"]):"");
-   if(action=="fingerprint")return Fingerprint();
+   if(action=="fingerprint")return Fingerprint(req.TryGetValue("guardedTool",out var writer)?writer as string:null);
    if(action=="identity")return Identity();
    if(action=="binding")return App.Documents.Count==0?new{document=(object)null}:new{document=(object)new{path=(string)App.ActiveDocument.FullName}};
    if(action=="window_handle"){string target=req.ContainsKey("document")?Convert.ToString(req["document"]):null;if(target!=null&&!string.Equals(target,(string)App.ActiveDocument.FullName,StringComparison.OrdinalIgnoreCase))throw new Exception("活动文档已变化");return new{hwnd=WordWindows.Handle(App.ActiveWindow).ToInt64(),processId=Process.GetCurrentProcess().Id};}
    if(action=="approve"){
     string name=Convert.ToString(req["name"]),args=Convert.ToString(req["arguments"]);
-    ApprovalState();bool allowed=AutoApprove||Approval(name,args);
-    Log("Tool "+name+" "+(allowed?"approved":"denied"));return new{approved=allowed};
+    ApprovalState();
+    bool automatic=AutoApprove;
+    if(req.TryGetValue("automaticDocument",out object expected)&&
+       (!automatic||!Equals(expected,DocumentId((object)App.ActiveDocument))))
+     return new{approved=false,changed=true};
+    if(req.TryGetValue("autoCheck",out object check)){
+     if(!automatic||!req.ContainsKey("automaticDocument")||!Guarded(name)||
+        !(check is Dictionary<string,object> snap)||!MatchesApproval(snap)||
+        !snap.TryGetValue("hash",out var hash)||!(hash is string))return new{approved=false,changed=true};
+     var input=Payload(req);
+     bool edit=name=="pagepilot_object_edit",create=name=="pagepilot_object_create";
+     if(input.TryGetValue("document",out var path)&&!Equals(path,snap["path"]))return new{approved=false,changed=true};
+     input["document"]=snap["path"];
+     input["tool"]=name;
+     if(edit)input["previewHash"]=hash;
+     var preview=NativeTools.Execute(this,edit||create?name+"_check":"compose_check",input);
+     string status=Convert.ToString(preview.GetType().GetProperty("status")?.GetValue(preview));
+     if(status!="ready")return new{approved=false,preview};
+     if(!MatchesApproval(snap))return new{approved=false,changed=true};
+    }
+    Log("approval.request "+name+" mode="+(automatic?"automatic":"manual"));
+    bool allowed=automatic||Approval(name,args);
+    Log("Tool "+name+" "+(allowed?"approved":"denied"));
+    return new{approved=allowed,guardedApply=allowed&&automatic&&req.ContainsKey("automaticDocument")};
    }
    if(action=="ping"){
     bool forAI=req.ContainsKey("role")&&Convert.ToString(req["role"])=="ai";bool activate=forAI&&pendingAI,provider=forAI&&pendingProvider;string prompt=forAI?pendingPrompt:null;
@@ -159,9 +198,11 @@ namespace PagePilot {
     bool enabled=Convert.ToBoolean(req["enabled"]);ApprovalState();
     if(enabled&&!AutoApprove){if(App.Documents.Count==0)throw new Exception("请先打开文档");
      if(approvalPending)return ApprovalState();
+     object requested=App.ActiveDocument;
      approvalPending=true;try{if(!ConfirmAutomatic())return ApprovalState();}finally{approvalPending=false;}
-     approvalDocument=(object)App.ActiveDocument;
-    }AutoApprove=enabled;return ApprovalState();
+     if(App.Documents.Count==0||!Equals(requested,(object)App.ActiveDocument))return ApprovalState();
+     approvalDocument=requested;
+    }AutoApprove=enabled;if(!enabled)nextVersion=null;return ApprovalState();
    }
    if(action=="settings_provider"){pendingProvider=true;LaunchChat();return new{opened=true};}
    if(action=="settings_read")return new{theme=Theme,navigationGap=NavigationGap,navigationAppearance=NavigationStyle,aiMode=AiMode,headingRules=ReadRulesText()};
@@ -171,7 +212,10 @@ namespace PagePilot {
     if(req.ContainsKey("navigationAppearance")){var style=Json().Deserialize<NavigationAppearance>(Json().Serialize(req["navigationAppearance"]));style.Validate();NavigationStyle=style;NavigationStyleVersion++;}
      Directory.CreateDirectory(Data);File.WriteAllText(Path.Combine(Data,"heading-rules.txt"),rules);Theme=theme;NavigationGap=gap;SetAiMode(mode);ribbon?.Invalidate();return new{saved=true};
    }
-   if(action=="capabilities")return new{wordVersion=(string)App.Version,majorVersion=(int)double.Parse((string)App.Version,System.Globalization.CultureInfo.InvariantCulture),documentOpen=App.Documents.Count>0,compatibilityMode=App.Documents.Count>0?(int)App.ActiveDocument.CompatibilityMode:0,officeBitness=Environment.Is64BitProcess?64:32,tracking=App.Documents.Count>0&&(bool)App.ActiveDocument.TrackRevisions,readOnly=App.Documents.Count>0&&(bool)App.ActiveDocument.ReadOnly,protectedDocument=App.Documents.Count>0?(int)App.ActiveDocument.ProtectionType!=-1:false};
+   if(action=="capabilities"){
+    ApprovalState();
+    return new{automaticApproval=AutoApprove,wordVersion=(string)App.Version,majorVersion=(int)double.Parse((string)App.Version,System.Globalization.CultureInfo.InvariantCulture),documentOpen=App.Documents.Count>0,compatibilityMode=App.Documents.Count>0?(int)App.ActiveDocument.CompatibilityMode:0,officeBitness=Environment.Is64BitProcess?64:32,tracking=App.Documents.Count>0&&(bool)App.ActiveDocument.TrackRevisions,readOnly=App.Documents.Count>0&&(bool)App.ActiveDocument.ReadOnly,protectedDocument=App.Documents.Count>0?(int)App.ActiveDocument.ProtectionType!=-1:false};
+   }
    if(action=="checkpoint"){
     if(App.Documents.Count==0 || Convert.ToString(req["document"])!=(string)App.ActiveDocument.FullName)throw new Exception("活动文档已变化。");
     NativeTools.Backup(App.ActiveDocument);return new{saved=true};
@@ -183,7 +227,7 @@ namespace PagePilot {
     try{if(target==null){target=App.Documents.Open(path,ReadOnly:true,Visible:false);opened=true;}target.ExportAsFixedFormat(output,17);return new{success=true,path=output};}
     finally{if(opened&&target!=null)target.Close(0);}
    }
-   if(action=="native")return NativeTools.Execute(this,Convert.ToString(req["name"]),Json().Deserialize<Dictionary<string,object>>(Convert.ToString(req["arguments"])));
+   if(action=="native"){nextVersion=null;return NativeTools.Execute(this,Convert.ToString(req["name"]),Payload(req));}
    throw new Exception("Unknown action");
   }
   internal static string ReadRulesText(){string file=Path.Combine(Data,"heading-rules.txt");return File.Exists(file)?File.ReadAllText(file):"";}
@@ -206,24 +250,57 @@ namespace PagePilot {
    }
    return documentIds[document]=Guid.NewGuid().ToString("N");
   }
-  private object Fingerprint(){
-   if(App.Documents.Count==0){documentIds.Clear();AutoApprove=false;return new{document=(object)null};}
+  static Dictionary<string,object> Payload(Dictionary<string,object> req)=>
+   req["arguments"] as Dictionary<string,object>??Json().Deserialize<Dictionary<string,object>>(Convert.ToString(req["arguments"]));
+  static bool Guarded(string tool)=>tool=="pagepilot_object_edit"||tool=="pagepilot_object_create"||
+   tool=="word_live_insert_paragraphs"||tool=="word_live_add_table"||tool=="word_live_format_table"||
+   tool=="pagepilot_table_layout"||tool=="pagepilot_text_layout"||tool=="pagepilot_export_pdf";
+  // One-shot expected version only. Never use this as the actual version:
+  // every eligible writer must compare a new live export inside Mutate/Export.
+  sealed class VersionHint {
+   internal WeakReference Doc;
+   internal Task<string> Value;
+   internal Stopwatch Age;
+   internal long Window;
+   internal string Path;
+   internal bool Tracking;
+  }
+  VersionHint nextVersion;
+  internal bool Serving;
+  Task<string> responseDigest;
+  internal void Observed(object document,Task<string> value,bool background=false){
+   if(background)responseDigest=value;
+   if(!AutoApprove||!Equals(approvalDocument,document))return;
+   dynamic d=document;
+   nextVersion=new VersionHint{Doc=new WeakReference(document),Value=value,Age=Stopwatch.StartNew(),
+    Window=WordWindows.Handle(App.ActiveWindow).ToInt64(),Path=(string)d.FullName,Tracking=(bool)d.TrackRevisions};
+  }
+  private object Fingerprint(string tool){
+   var hint=nextVersion;nextVersion=null;
+   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();nextVersion=null;AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;string fingerprintId=DocumentId((object)d);
-   string hash=ObjectTools.Hash(d);
-   return new{document=new{path=(string)d.FullName,id=fingerprintId,hash,tracking=(bool)d.TrackRevisions,window=WordWindows.Handle(App.ActiveWindow).ToInt64(),selection=new{story=(int)App.Selection.StoryType,start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
+   string path=(string)d.FullName;bool tracking=d.TrackRevisions;long window=WordWindows.Handle(App.ActiveWindow).ToInt64();
+   bool autoCheck=AutoApprove&&Guarded(tool)&&Equals(approvalDocument,(object)d);
+   bool use=autoCheck&&hint!=null&&hint.Age.ElapsedMilliseconds<15000&&ReferenceEquals(hint.Doc.Target,(object)d)&&
+    hint.Window==window&&hint.Path==path&&hint.Tracking==tracking&&hint.Value.Status==TaskStatus.RanToCompletion;
+   if(use&&WordTiming.Detail)Log("snapshot.expected.cached");
+   string hash=use?hint.Value.Result:ObjectTools.Hash((object)d);
+   return new{automatic=AutoApprove,autoCheck,document=new{path,id=fingerprintId,hash,tracking,window,selection=new{story=(int)App.Selection.StoryType,start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
   }
   internal object Context(int start=1,int count=10000)=>ReadContext(start,count,0,int.MaxValue,"");
   internal object ReadContext(int start,int count,int offset,int maxChars,string expectedRevision){
-   if(App.Documents.Count==0){documentIds.Clear();AutoApprove=false;return new{document=(object)null};}
+   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();nextVersion=null;AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;var paragraphs=new List<object>();
    if(start<1||count<1||count>10000||offset<0||maxChars<128||(maxChars>60000&&maxChars!=int.MaxValue))
      throw new Exception("start 从 1 开始，count 为 1–10000，offset 从 0 开始，max_chars 为 128–60000。");
    dynamic contents=d.Paragraphs;int total=(int)contents.Count;
-   string revision=TextRevision(d,total);
+   string revision;
+   using(new WordTiming("context.revision"))revision=TextRevision(d,total);
    if(!string.IsNullOrEmpty(expectedRevision)&&!string.Equals(expectedRevision,revision,StringComparison.Ordinal))
      throw new Exception("Word 正文版本已变化。请重新读取第一页并核对已完成内容，不能接续旧游标。");
    if(start>total+1||(start>total&&offset!=0))throw new Exception("段落游标超出正文范围。");
    int i=start,remaining=maxChars;
+   using(new WordTiming("context.page"))
    while(i<=total&&paragraphs.Count<count&&remaining>0){
      dynamic p=contents[i],r=p.Range;string text=(string)r.Text??"";
      if(offset>text.Length||(offset<text.Length&&char.IsLowSurrogate(text[offset])))throw new Exception("段内游标不匹配，请使用返回的 nextOffset。");
@@ -241,14 +318,49 @@ namespace PagePilot {
   }
   // Text cursors and exact replacements use the same live-document version.
   // Object edits and approval also check the full structure fingerprint.
+  internal static string BodyText(dynamic doc){
+   dynamic content=doc.Content;
+   const int Block=196608;
+   int end=content.End;
+   if(end<=Block||(int)content.Start!=0)return (string)content.Text;
+   try{
+    if((int)content.Fields.Count==0&&(int)content.Revisions.Count==0&&(int)content.Tables.Count==0&&
+       (int)content.ContentControls.Count==0&&(int)content.InlineShapes.Count==0&&
+       (int)content.Footnotes.Count==0&&(int)content.Endnotes.Count==0){
+     var text=new StringBuilder(end);
+     for(int i=0;i<end;){
+      int next=i+Math.Min(Block,end-i);
+      string piece=doc.Range(i,next).Text;
+      // Hidden runs and surrogate boundaries can make Word character
+      // positions differ from the returned string.
+      if(piece==null||piece.Length!=next-i||char.IsHighSurrogate(piece[piece.Length-1])||
+         char.IsLowSurrogate(piece[0]))return (string)content.Text;
+      text.Append(piece);
+      i=next;
+     }
+     if((int)content.End==end)return text.ToString();
+    }
+   }catch(COMException){}
+   return (string)content.Text;
+  }
   internal string TextRevision(dynamic d,int total){
    string fingerprintId=DocumentId((object)d);
    using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.Unicode.GetBytes(
-      fingerprintId+"\n"+total+"\n"+(string)d.Content.Text))).Replace("-","").Substring(0,24);
+      fingerprintId+"\n"+total+"\n"+BodyText((object)d)))).Replace("-","").Substring(0,24);
   }
   internal bool MatchesWindow(Dictionary<string,object> snapshot){
    return snapshot.TryGetValue("id",out object id)&&(int)App.Documents.Count>0&&Equals(id,DocumentId((object)App.ActiveDocument))&&
      snapshot.TryGetValue("window",out object window)&&Convert.ToInt64(window)==WordWindows.Handle(App.ActiveWindow).ToInt64();
+  }
+  internal bool MatchesApproval(Dictionary<string,object> snapshot){
+   if(!MatchesWindow(snapshot))return false;
+   if(!snapshot.TryGetValue("automaticGuard",out var guard))return true;
+   // A single live digest in Mutate covers the post-approval comparison
+   // and backup. Also recheck all non-selection fields of the grant.
+   dynamic doc=App.ActiveDocument;
+   return Equals(guard,true)&&AutoApprove&&Equals(approvalDocument,(object)doc)&&
+    snapshot.TryGetValue("path",out var path)&&Equals(path,(string)doc.FullName)&&
+    snapshot.TryGetValue("tracking",out var tracking)&&Equals(tracking,(bool)doc.TrackRevisions);
   }
   internal object ReadSelection(int maxChars){
    // Selection.Text may expose the following character at a caret.
@@ -270,13 +382,13 @@ namespace PagePilot {
     text=text.Substring(0,n),truncated=n<text.Length,visibleLength=text.Length};
   }
   internal object Identity(){
-   if(App.Documents.Count==0){documentIds.Clear();AutoApprove=false;return new{document=(object)null};}
+   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();nextVersion=null;AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;
    string fingerprintId=DocumentId((object)d);
    return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,id=fingerprintId}};
   }
   private bool ConfirmAutomatic(){float dpi=WordWindows.Dpi(WordWindows.Handle(App.ActiveWindow));using(var form=new Form{Text="PagePilot · 确认自动批准",Width=(int)(560*dpi),Height=(int)(290*dpi),Font=new System.Drawing.Font("Microsoft YaHei UI",10),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
-   form.Controls.Add(new Label{Dock=DockStyle.Fill,Padding=new Padding((int)(24*dpi)),Text="启用后，AI 可直接修改当前文档的文字、格式、表格和结构，无需逐项批准。操作前会保存备份。\n\n仅对当前文档、本次 Word 会话有效。切换文档或重启会恢复手动批准。\n\n确认启用自动批准？"});
+   form.Controls.Add(new Label{Dock=DockStyle.Fill,Padding=new Padding((int)(24*dpi)),Text="启用后，AI 可直接编辑文档、保存文件、合并多个文档到新文件，无需逐项批准。\n\n仅在本次 Word 会话中当前文档处于活动状态时有效。切换文档或重启会恢复手动批准。\n\n确认启用自动批准？"});
    var bar=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=(int)(56*dpi),Padding=new Padding((int)(8*dpi)),FlowDirection=FlowDirection.RightToLeft};
    var yes=new Button{Text="启用自动批准",DialogResult=DialogResult.Yes,Width=(int)(140*dpi),Height=(int)(32*dpi)};var no=new Button{Text="保持手动",DialogResult=DialogResult.No,Width=(int)(110*dpi),Height=(int)(32*dpi)};bar.Controls.Add(yes);bar.Controls.Add(no);form.Controls.Add(bar);form.AcceptButton=no;form.CancelButton=no;form.Shown+=(s,e)=>{
     var area=Screen.FromHandle(WordWindows.Handle(App.ActiveWindow)).WorkingArea;

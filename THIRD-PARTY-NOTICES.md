@@ -24,6 +24,8 @@ Upstream downloads: https://github.com/chatboxai/chatbox/releases/tag/v1.20.3 , 
 
 ## Portable OCR
 
+* Microsoft Visual C++ Redistributable x64 14.50.35719.0, © Microsoft Corporation. The app-local runtime for ONNX Runtime includes msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and vcruntime140_1.dll. These components are subject to Microsoft's [Visual C++ redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
+
 * [PaddleOCR PP-OCRv6](https://github.com/PaddlePaddle/PaddleOCR) detection (tiny) and recognition (small) models, exported to ONNX by [RapidAI/RapidOCR](https://modelscope.cn/models/RapidAI/RapidOCR) v3.10.0. Apache-2.0. See `bridge/ocr/PaddleOCR-LICENSE.txt` and `RapidOCR-LICENSE.txt`.
 * [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.24.4 CPU for Windows x64, MIT. The CPU DLL, license and third-party notices are extracted from the pinned wheel. No Python inference environment is required.
 * The Rust worker links `ort` 2.0.0-rc.12 and its dependencies. See `native/pagepilot-ocr/Cargo.lock` and the bundled `bridge/ocr/Rust-ThirdPartyNotices.txt`. Build inputs and SHA-256 pins are in `scripts/Prepare-OCR.py`.

@@ -1,0 +1,31 @@
+# Additional regression set after the first held-out evaluation. Topic phrasing and identifiers vary.
+pagepilot_text_layout|set 6 pt space before and zero after a paragraph|段前六磅段后为零
+word_live_insert_paragraphs|insert several paragraphs using a single target|把这些段落追加到最后
+pagepilot_selection|get just the current selection|选区里有什么
+pagepilot_replace_batch|fix repeated typos with one approval|几个段落分别有错别字需要改
+pagepilot_insert_caption|numbered table caption above the grid|在表格上面放题注
+pagepilot_table_layout|apply three-line borders with two header rows|设置三线表的表头行数
+pagepilot_object_create|put a pie chart in the report|增加一个饼图
+pagepilot_object_edit|modify an existing chart's series values|改图表中一组系列数据
+pagepilot_object_edit|style the y axis with a custom number format|原图表的纵轴数字格式改成百分比
+pagepilot_object_edit|rearrange the shapes with equal spacing|形状对齐等距分布
+pagepilot_objects pagepilot_object_create|native drawing of a process flow|绘制流程图
+word_live_get_comments|show me all comments in the open document|只读出所有批注
+pagepilot_export_pdf|export the open document to PDF|现在这份转成PDF
+merge_documents|merge five existing docx files without overwriting|合并文件并保留顺序
+workspace_list|show the files under the workspace folder|看一下工作区里有什么文件
+workspace_find|discover docx files by filename|按文件名查找投标材料
+workspace_grep|which files contain this literal across my workspace|跨文档搜一个关键词
+workspace_read|read the content of the next slide|读取下一张幻灯片的文字
+workspace_view|sample six frames from this video|查看视频某时点的画面
+workspace_read workspace_view|review a faint serial number in a scanned page|看清扫描件中的可疑区域
+agent_batch|local transcription of a whole folder of scanned PDFs|整批扫描PDF进行OCR
+agent_publish|make a separate report from saved notes|笔记按顺序生成新文档
+agent_memory|check the execution trace and milestones so far|汇报进度和当前完成情况
+workspace_excel_read|inspect stored workbook formulas in a range|看Excel工作簿里的原公式和值
+workspace_excel_edit|refresh the PivotTable cache|刷新数据透视表
+workspace_excel_edit|calculate sample correlation in Excel|在Excel里做相关性分析
+workspace_analyze|compute a grouped count_distinct without opening Excel|按组离线去重计数
+pagepilot_context|[PP_NO_COMMIT] WORD_OVERLAP@5|WORD_OVERLAP 出错
+pagepilot_objects|handle rejected with WORD_STALE_HANDLE|WORD_STALE_HANDLE 对象失效
+agent_memory|lost reply with PP_UNCONFIRMED|出现PP_UNCONFIRMED该怎样处理

@@ -64,8 +64,189 @@ def drawing():
    assert len(xml.xpath(f'//*[local-name()="{name}"]'))>=n,name
  print('PASS DrawingML gradient, cubic paths, connectors and SmartArt')
 
+def batch_suite():
+ from docx import Document
+ inputs=[]
+ for i in range(1,13):
+  source=qa/f'{i:02}.docx'
+  d=Document()
+  d.add_heading(f'Source {i:02}',level=1)
+  d.add_paragraph('Body '+str(i))
+  d.save(source)
+  inputs.append(str(source))
+ target=qa/'combined.docx'
+ args=dict(target_filename=str(target),source_filenames=inputs)
+ result=call('merge_documents',**args)
+ assert result['verified'] and result['count']==12 and result['audit']['orderedBody']
+ assert [p.text for p in Document(target).paragraphs if p.text.startswith('Source ')]==[f'Source {i:02}' for i in range(1,13)]
+ call('merge_documents',True,**args)
+ insert='word_live_insert_paragraphs'
+ call(insert,True,filename=str(qa/'unrelated'/file.name),paragraphs=['Do not redirect'],position='end')
+ call(insert,True,paragraphs=['Ambiguous'],position='end',target_paragraph_index=0)
+ call(insert,True,paragraphs=['Invalid'],position='end',style='No such style 198')
+ call(insert,True,paragraphs=['Split\rparagraph'],position='end')
+ expected=['Title','Subtitle']
+ for label in expected:
+  call(insert,filename=file.name,style=label,paragraphs=[label],position='end')
+ for i in range(1,18):
+  title=f'第 {i} 章'
+  items=[f'批次 {i} 甲',f'批次 {i} 乙']
+  call(insert,position='end',paragraphs=[title],style='Heading 1')
+  call(insert,filename=str(file),paragraphs=items,target_paragraph_index=len(expected),style='Normal')
+  expected.extend([title,*items])
+ assert [p['text'].rstrip('\r') for p in context()['paragraphs']]==expected
+ call('word_live_save',filename=str(file))
+ assert [p.text for p in Document(file).paragraphs]==expected
+ print('PASS 36 insertions, 53 ordered paragraphs, 12 sources, 17 chapters')
+
+def stress_suite():
+ cats=[f'{i:04d} 组 & <A>' for i in range(256)]
+ series=[dict(name=f'Team {j}',values=[i+j/10 for i in range(256)]) for j in range(1,9)]
+ call('pagepilot_object_create',document=str(file),kind='chart',scope=dict(start=3,end=3),
+      parameters=dict(type='column',categories=cats,series=series,title='Stress 8 × 256',y_axis=dict(title='Units')))
+ for j in range(1,9):
+  values=[-i*j/10 for i in range(256)]
+  series[j-1]=dict(name=f'系列 {j} & <{j}>',values=values)
+  if '--burst' in sys.argv:continue
+  item=objects('chart',count=1)[0]
+  call('pagepilot_object_edit',document=str(file),handle=item['handle'],operation='series_set',parameters=dict(
+       index=j,categories=cats,**series[j-1]))
+ if '--burst' in sys.argv:
+  item=objects('chart',count=1)[0]
+  changes=[dict(index=i,**s) for i,s in enumerate(series,1)]
+  call('pagepilot_object_edit',document=str(file),handle=item['handle'],operation='series_set',
+       parameters=dict(categories=cats,series=changes[::-1]))
+ after=objects('chart',count=1)[0]['properties']
+ assert after['y_axis']['title']=='Units'
+ for s,expected in zip(after['series'],series,strict=True):
+  assert s['name']==expected['name'] and s['values']==expected['values'] and s['categories']==cats
+ call('word_live_save',filename=str(file))
+ with zipfile.ZipFile(file) as z:
+  sheet=load_workbook(io.BytesIO(z.read(next(p for p in z.namelist() if p.endswith('.xlsx'))))).active
+  rows=list(sheet.values)
+  assert rows[0]==(None,*(s['name'] for s in series))
+  assert rows[1:]==[(cat,*(s['values'][i] for s in series)) for i,cat in enumerate(cats)]
+ print('PASS all 2048 edited worksheet values, names, categories and Word series')
+
+def charts_suite():
+ expanded=os.getenv('PAGEPILOT_TEST_CHART_EDITS')=='1'
+ schema=call('pagepilot_objects',kind='schema',document=str(file))['chart']
+ props=call('pagepilot_objects',kind='chart_schema',document=str(file))['properties']
+ assert 'GapWidth' in props['group'] and 'Formula' not in props['series']
+ kinds=['column','line','bar','pie','stacked_column','stacked_bar','doughnut','scatter','area','combo']
+ assert set(kinds)<=set(schema['types'])
+ def chart():
+  item=objects('chart',start=i,count=1)[0]
+  assert item['index']==i
+  return item
+ def edit(op,fail=False,**params):
+  return call('pagepilot_object_edit',fail,document=str(file),handle=chart()['handle'],operation=op,parameters=params)
+ for i,kind in enumerate(kinds,1):
+  cats=[1.5,3,8] if kind=='scatter' else ['China','UK','US']
+  series=[dict(name='A',values=[4.5,1.5,3.2])]
+  if kind not in ('pie','doughnut'):series.append(dict(name='B',values=[4,3,1]))
+  params=dict(type=kind,title=kind,categories=cats,series=series)
+  if kind in ('pie','doughnut'):params.update(percentage=True,label_format='0%')
+  if kind=='combo':params.update(secondary_y_axis=dict(title='Rate',min=0,max=10))
+  if kind=='line':params.update(y_axis=dict(gridlines=True),data_labels=True,legend_position='top')
+  if kind=='scatter':params.update(x_axis=dict(min=0,max=9))
+  at=context()['paragraphs'][-1]['end']-1
+  create=dict(document=str(file),kind='chart',scope=dict(start=at,end=at))
+  if kind=='column':
+   for bad in [dict(type='scatter'),dict(y_axis=dict(min=8,max=2)),dict(type='combo',series=series[:1]),
+               dict(type='pie'),dict(percentage=True),dict(series=[dict(name='=A1',values=[1,2,3])])]:
+    call('pagepilot_object_create',True,parameters={**params,**bad},**create)
+  print('Creating',kind)
+  call('pagepilot_object_create',parameters=params,**create)
+  item=chart()
+  print('Chart',i,str(item['properties'])[:730])
+  if kind=='column':
+   edit('chart_format',True,y_axis=dict(min=8,max=2))
+   edit('chart_format',True,properties={'series:1':{'Formula':'=bad'}})
+   edit('series_style',True,index=1,fill_color='red')
+   edit('series_set',True,index=2,values=[1,3],categories=cats)
+   if expanded:
+    invalid=dict(index=1,name='New',values=[1,2,3])
+    for items in [[invalid,invalid],[invalid,dict(invalid,index=2,name='=A1')],[dict(invalid,values=[7])],[]]:
+     edit('series_set',True,series=items,categories=cats)
+    edit('series_set',True,series=[invalid],categories=['A','B','C'])
+   edit('chart_format',title='GDP 2023-24',legend_position='bottom',chart_style=2,x_axis=dict(title='Market'),
+        y_axis=dict(min=0,max=8,major_unit=2,title='GDP (%)',gridlines=True,number_format='0.0'),
+        series=[dict(index=1,fill_color='#207C64',data_labels=True,label_format='0.00')])
+   call('pagepilot_object_edit',True,document=str(file),handle=item['handle'],operation='series_delete',parameters=dict(index=1))
+   edit('series_style',index=2,fill_color='3961BB',line_color='305492',data_labels=True)
+   changes={'group:1':{'GapWidth':76},'title':{'Font.Size':16},'point:1:2':{'Format.Fill.ForeColor.RGB':'#B46310'}}
+   edit('chart_format',properties=changes)
+   readback=objects('chart',count=1,scope={'chart_properties':{k:list(v) for k,v in changes.items()}})[0]['properties']['chart_properties']
+   assert readback['group:1']['GapWidth']==76 and readback['title']['Font.Size']==16
+   assert readback['point:1:2']['Format.Fill.ForeColor.RGB']==0x1063B4
+   for j,name,values in [(1,'A2',[5.2,2,3.1]),(2,'B2',[5,1.1,2.7])]:
+    edit('series_set',index=j,name=name,values=values,categories=cats)
+    after=chart()['properties']
+    s=after['series'][j-1]
+    print('After edit',after)
+    assert s['name']==name and s['values']==values and s['data_labels']
+    assert after['y_axis']['max']==8 and after['x_axis']['title']=='Market'
+    assert after['series'][0]['fill_color']=='#207C64' and after['series'][1]['line_color']=='#305492'
+    if expanded:
+     detail=objects('chart',count=1,scope={'chart_properties':{k:list(v) for k,v in changes.items()}})[0]['properties']['chart_properties']
+     assert detail==readback,(detail,readback)
+    assert objects('inline') and objects('range')
+   call('word_live_save',filename=str(file))
+   with zipfile.ZipFile(file) as z:
+    sheet=load_workbook(io.BytesIO(z.read(next(p for p in z.namelist() if p.endswith('.xlsx'))))).active
+    assert list(sheet.values)[:4]==[(None,'A2','B2'),('China',5.2,5),('UK',2,1.1),('US',3.1,2.7)],list(sheet.values)
+  elif expanded:
+   labels=[0.25,3.5,7.75] if kind=='scatter' else ['一','二 & 三','<Q4>']
+   changes=[dict(index=j,name=f'项目 {j}',values=[j/10,2,4.5]) for j in range(1,len(series)+1)]
+   edit('series_set',series=changes,categories=labels)
+   after=chart()['properties']
+   for s,expected in zip(after['series'],changes,strict=True):
+    assert s['name']==expected['name'] and s['categories']==labels and s['values']==expected['values'],s
+   if kind=='combo':assert after['series'][-1]['axis_group']==2 and after['secondary_y_axis']['max']==10
+  call('word_live_insert_paragraphs',position='end',paragraphs=[f'Figure {i} {kind}'],style='Caption')
+  if i<10:call('word_live_insert_paragraphs',position='end',paragraphs=[''])
+ assert len(objects('chart'))==10
+ call('word_live_save',filename=str(file))
+ pdf=Path(call('pagepilot_export_pdf',document=str(file))['path'])
+ assert pdf.stat().st_size>10000
+ with zipfile.ZipFile(file) as z:
+  xml=[ET.fromstring(z.read(f'word/charts/chart{i}.xml')) for i in range(1,11)]
+  def nodes(i,name):return xml[i-1].xpath('//*[local-name()=$n]',n=name)
+  for i,name in enumerate(['bar','line','bar','pie','bar','bar','doughnut','scatter','area','bar'],1):
+   assert nodes(i,name+'Chart'),(i,name)
+  assert all(nodes(i,'grouping')[0].get('val')=='stacked' for i in [5,6])
+  assert nodes(10,'lineChart') and len(nodes(10,'valAx'))==2
+  assert nodes(1,'max')[0].get('val')=='8' and nodes(1,'min')[0].get('val')=='0'
+  assert all(any(n.get('val')=='1' for n in nodes(i,'showPercent')) for i in (4,7))
+  assert nodes(1,'dLbls') and nodes(1,'majorGridlines')
+  assert len([p for p in z.namelist() if p.endswith('.xlsx')])==10
+ print('PASS native chart XML, ten embedded sheets, captions and PDF')
+
 try:
  context()
+ if os.getenv('PAGEPILOT_TEST_LARGE')=='1':
+  for i in range(1,9):
+   if i%2:
+    view=os.getenv('PAGEPILOT_TEST_VIEW')=='1'
+    row=objects('paragraph',start=i,count=1,scope={'include_handles':False} if view else {})[0]
+    assert bool(row['handle'])!=view
+    assert row['properties']['Range.Text'].startswith(f'Record {i} ')
+   if os.getenv('PAGEPILOT_TEST_COMPOSE_BATCH')!='1':
+    call('word_live_insert_paragraphs',position='end',paragraphs=[f'line-{i}'])
+  if os.getenv('PAGEPILOT_TEST_COMPOSE_BATCH')=='1':
+   call('word_live_insert_paragraphs',position='end',paragraphs=[f'line-{i}' for i in range(1,9)])
+  call('word_live_save',filename=str(file))
+  sys.exit(0)
+ if '--stress' in sys.argv:
+  stress_suite()
+  sys.exit(0)
+ if '--charts' in sys.argv:
+  charts_suite()
+  sys.exit(0)
+ if '--batch' in sys.argv:
+  batch_suite()
+  sys.exit(0)
  if '--draw' in sys.argv:
   drawing()
   sys.exit(0)

@@ -1949,6 +1949,7 @@ JSON.stringify({{h1_applied: h1Applied, h2_applied: h2Applied}});
     result = json.loads(result_raw)
 
     if strip_manual_numbers:
+        import re
         stripped = 0
         all_indices = [(i - 1) for i in (h1_paragraphs or [])] + [(i - 1) for i in (h2_paragraphs or [])]
         full_text = json.loads(mac_get_text(filename))

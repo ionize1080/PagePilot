@@ -9,6 +9,8 @@ root=Path(args.root).resolve()
 names=['PagePilot.dll','PagePilot.Manager.exe','Python','Browser','Chatbox','bridge','vendor','Media']
 if (root/'native/pagepilot-core.exe').is_file():
     names.append('native/pagepilot-core.exe')
+    names.append('native/guide.ppi')
+    names.append('native/pagepilot_snapshot.dll')
 files=[]
 for name in names:
     item=root/name

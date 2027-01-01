@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import unittest
 import uuid
 import zipfile
@@ -12,6 +13,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'bridge'))
 import workspace_excel as engine
 import workspace_files as files
+
+
+class PrivateShutdown(unittest.TestCase):
+    def test_quit_timeout_only_closes_the_supplied_job(self):
+        closed = threading.Event()
+        released = []
+        class Job:
+            def Close(self):
+                closed.set()
+        class Busy:
+            def Quit(self):
+                released.append(closed.wait(2))
+        class Ready:
+            def Quit(self):
+                return None
+        engine._quit_private(Ready(),Job(),grace=.3)
+        self.assertFalse(closed.is_set())
+        engine._quit_private(Busy(),Job(),grace=.05)
+        self.assertEqual(released,[True])
 
 
 class ExcelRegression(unittest.TestCase):
@@ -135,7 +155,9 @@ class ExcelRegression(unittest.TestCase):
             self.assertFalse(guard.Visible)
         finally:
             book.Close(False)
+            book = None
             guard.Quit()
+            guard = None
             pythoncom.CoUninitialize()
 
     def test_07_worker_termination_closes_only_owned_excel(self):
@@ -205,6 +227,62 @@ class ExcelRegression(unittest.TestCase):
         self.assertEqual(len(list((self.folder/'results'/wid).glob('*.xlsx'))),1)
 
 
+    def test_11_pivot_chart_binding_and_properties(self):
+        self.assertIn('MaximumScale',engine.info(self.wid,'chart')['properties']['axis'])
+        self.assertIn('ColumnGrand',engine.info(self.wid,'pivot')['properties']['pivot'])
+        data=[['Region','Year','Sales','Channel'],['East',2025,40,'Online'],['East',2026,50,'Store'],
+              ['West',2025,30,'Store'],['West',2026,45,'Online']]
+        pivot=dict(op='pivot',name='ProfitPivot',source_sheet='Sheet1',source_range='A1:D5',target_sheet='Summary',
+                   layout='tabular',rows=['Region'],columns=['Year'],filters=[dict(field='Channel')],
+                   values=[dict(field='Sales',aggregate='sum',name='Total Sales')],subtotals='off',repeat_labels=True,
+                   properties={'pivot':{'ShowTableStyleRowStripes':True},'field:Region':{'ShowAllItems':True}},
+                   style='PivotStyleMedium9')
+        chart=dict(op='pivot_chart',sheet='Summary',pivot_name='ProfitPivot',target_sheet='Dashboard',
+                   name='SalesChart',type='stacked_column',title='By region',legend_position='bottom',field_buttons=False,
+                   properties={'group:1':{'GapWidth':70},'y_axis':{'MinimumScale':0,'MaximumScale':150},
+                               'series:1':{'Format.Fill.ForeColor.RGB':'#1D688F'},'title':{'Font.Size':16}})
+        result=engine.edit(self.wid,[dict(op='write_range',sheet='Sheet1',values=data),pivot,chart])
+        json.dumps(result)
+        first=result['actions'][-1]
+        self.assertEqual(first['pivot_name'],'ProfitPivot')
+        self.assertEqual(first['properties']['group:1']['GapWidth'],70)
+        path,stamp=files.validated(self.wid,result['file_id'])
+        old=hashlib.sha256(path.read_bytes()).hexdigest()
+        with zipfile.ZipFile(path) as z:
+            self.assertIn(b'pivotSource',z.read('xl/charts/chart1.xml'))
+        def reopen(filename):
+            with engine.application() as app:
+                book=app.Workbooks.Open(str(filename),0,True)
+                try:
+                    c=book.Worksheets('Dashboard').ChartObjects('SalesChart').Chart
+                    self.assertEqual(c.PivotLayout.PivotTable.Name,'ProfitPivot')
+                    self.assertEqual(c.PivotLayout.PivotTable.Parent.Name,'Summary')
+                    self.assertFalse(c.ShowAllFieldButtons)
+                    return c.ChartTitle.Text,c.SeriesCollection(1).Values,c.Axes(2).MaximumScale
+                finally:
+                    c = None
+                    book.Close(False)
+                    book = app = None
+        self.assertEqual(reopen(path),('By region',(40.,30.),150.))
+        updated=engine.edit(self.wid,[
+            dict(op='write_range',sheet='Sheet1',cell='C2',values=[[125]]),
+            dict(op='refresh_pivot',sheet='Summary',name='ProfitPivot'),
+            dict(op='pivot_edit',sheet='Summary',name='ProfitPivot',properties={'pivot':{'RowGrand':False},
+                 'metric:1':{'NumberFormat':'0.0'}}),
+            dict(op='chart_edit',sheet='Dashboard',name='SalesChart',title='Updated',
+                 properties={'y_axis':{'MaximumScale':220}})],file_id=result['file_id'],expected_revision=stamp)
+        saved,_=files.validated(self.wid,updated['file_id'])
+        inventory={s['name']:s for s in updated['sheets']}
+        self.assertEqual(inventory['Dashboard']['pivot_charts'][0]['source'],'Summary!ProfitPivot')
+        self.assertFalse(inventory['Summary']['pivots'][0]['row_grand'])
+        self.assertEqual(reopen(saved),('Updated',(125.,30.),220.))
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),old)
+        for bad in [dict(type='scatter'),dict(properties={'chart':{'OnAction':'Run'}}),
+                    dict(properties={'chart':{'Parent.Application.Visible':True}}),dict(pivot_name='Missing')]:
+            with self.assertRaises(ValueError):
+                engine.edit(self.wid,[{**chart,'name':'NewChart',**bad}],file_id=result['file_id'])
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),old)
+
     def test_10_binary_workbook(self):
         path = self.folder/'two-sheets.xlsb'
         with engine.application() as excel:
@@ -219,7 +297,9 @@ class ExcelRegression(unittest.TestCase):
                 excel.CalculateFull()
                 book.SaveAs(str(path), 50)
             finally:
+                data = summary = None
                 book.Close(False)
+                book = excel = None
         rows = list(files.units(path))
         self.assertTrue(any('Raw' in loc and 'A1=21' in values for loc, values in rows))
         self.assertTrue(any('Summary' in loc and 'C3=42' in values for loc, values in rows))

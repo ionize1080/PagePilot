@@ -28,7 +28,9 @@ namespace PagePilot {
   }
   sealed class Record {
    internal Args Result;
-   internal string Hash,Id,Name;
+   internal string Id,Name;
+   internal System.Threading.Tasks.Task<string> Pending;
+   internal string Hash=>Pending.Status==System.Threading.Tasks.TaskStatus.RanToCompletion?Pending.Result:null;
    internal WeakReference Doc;
   }
   [ThreadStatic] static Record last;
@@ -54,14 +56,16 @@ namespace PagePilot {
      default:return Refuse("UNSUPPORTED");
     }
    }catch(Exception e){
-    Connect.Log("composition.preflight "+tool+" "+e.GetBaseException().GetType().Name);
+    var cause=e.GetBaseException();
+    Connect.Log("composition.preflight "+tool+" "+cause.GetType().Name+" hr="+cause.HResult.ToString("X8"));
     return Refuse(e is NotSupportedException?"UNSUPPORTED":"INVALID");
    }
    if(preview)return new{status="ready"};
    if(!Guid.TryParseExact(request,"N",out Guid _)||!a.TryGetValue("snapshot",out object data)||
-     !(data is Args snap)||!host.MatchesWindow(snap)||!snap.TryGetValue("hash",out object raw)||!(raw is string hash)||
-     hash!=(string)ObjectTools.Hash(doc))return Refuse("CHANGED");
-   if(last!=null&&last.Id==request)return Receipt(host,doc,a);
+     !(data is Args snap)||!host.MatchesApproval(snap)||!snap.TryGetValue("hash",out object raw)||!(raw is string hash))return Refuse("CHANGED");
+   // Mutate validates a fresh snapshot for writes. Exports and duplicate
+   // request receipts bypass Mutate and need their own comparison.
+   if(last!=null&&last.Id==request)return hash==last.Hash?Receipt(host,doc,a):Refuse("CHANGED");
    bool prev=(bool)doc.TrackRevisions,track=Flag(a,"track_changes");
    Action write=()=>{
     try{if(track&&!prev)doc.TrackRevisions=true;plan.Apply();}
@@ -69,6 +73,7 @@ namespace PagePilot {
    };
    object result;
    if(tool=="pagepilot_export_pdf"){
+    if(hash!=ObjectTools.Hash((object)doc))return Refuse("CHANGED");
     try{plan.Apply();result=new{status="completed",operation=tool,count=1};}
     catch(Exception){return Refuse("INVALID");}
    }else result=ObjectTools.Mutate((object)doc,tool,write,hash,plan.Count);
@@ -78,9 +83,25 @@ namespace PagePilot {
     foreach(var e in plan.Metadata)fields[e.Key]=e.Value;
    }
    last=null;
-   try{last=new Record{Id=request,Name=tool,Doc=new WeakReference((object)doc),Hash=ObjectTools.Hash(doc),Result=fields};}
+   try{
+    var pending=host.Serving?WordSnapshot.Post((object)doc,ObjectTools.FlatOpc((object)doc)):System.Threading.Tasks.Task.FromResult(ObjectTools.Hash((object)doc));
+    last=new Record{Id=request,Name=tool,Doc=new WeakReference((object)doc),Pending=pending,Result=fields};
+    if(Equals(fields["status"],"completed"))host.Observed((object)doc,pending,true);
+   }
    catch(Exception){Connect.Log("composition.receipt.unavailable "+tool);}
    return fields;
+  }
+  static object ParagraphStyle(dynamic doc,string name){
+   // Word's built-in names are localized. Resolve identifiers without
+   // materializing latent styles in the document during preview.
+   string lower=name.Trim().ToLowerInvariant();
+   if(lower==""||lower=="normal"||lower=="正文")return -1;
+   if(lower=="title"||lower=="标题")return -63;
+   if(lower=="subtitle"||lower=="副标题")return -75;
+   if(lower=="caption"||lower=="题注")return -35;
+   var heading=Regex.Match(lower,@"\A(?:heading|标题)\s*([1-9])\z");
+   if(heading.Success)return -1-int.Parse(heading.Groups[1].Value,CultureInfo.InvariantCulture);
+   return doc.Styles[name];
   }
   static Plan Insert(dynamic doc,Args a){
    var items=(ArrayList)a["paragraphs"];
@@ -88,30 +109,33 @@ namespace PagePilot {
    var texts=items.Cast<string>().ToArray();
    Require(texts.All(Plain)&&texts.Sum(v=>v.Length)<=100000);
    int total=doc.Paragraphs.Count;
-   Require(a.ContainsKey("target_text")!=a.ContainsKey("target_paragraph_index"));
+   bool append=Str(a,"position","after")=="end";
    int n=0;
-   if(a.ContainsKey("target_text")){
+   if(append){
+    Require(!a.ContainsKey("target_text")&&!a.ContainsKey("target_paragraph_index"));n=total;
+   }else if(a.ContainsKey("target_text")){
+    Require(!a.ContainsKey("target_paragraph_index"));
     string key=Str(a,"target_text");Require(!string.IsNullOrWhiteSpace(key));
     for(int j=1;j<=total;j++)if(((string)doc.Paragraphs[j].Range.Text).Contains(key)){n=j;break;}
-   }else n=checked(Int(a,"target_paragraph_index")+1);
+   }else{Require(a.ContainsKey("target_paragraph_index"));n=checked(Int(a,"target_paragraph_index")+1);}
    Require(n>=1&&n<=total);
    dynamic anchor=doc.Paragraphs[n].Range;
    // Range.Information(wdWithInTable) forces layout and adds shapeDefaults
    // to a new document during approval. Tables.Count avoids that side effect.
    if((int)anchor.Tables.Count!=0||anchor.ParentContentControl!=null)throw new NotSupportedException();
-   bool after=Choice(Str(a,"position","after"),"before","after")==1;
+   bool after=append||Choice(Str(a,"position","after"),"before","after")==1;
    bool empty=total==1&&(string)anchor.Text=="\r";
    int start=empty?0:after?Math.Min((int)anchor.End,(int)doc.Content.End-1):(int)anchor.Start;
    int first=empty?1:n+(after?1:0);
    string block=string.Join("\r",texts);
    if(!empty)block=after&&n==total?"\r"+block:block+"\r";
-   string style=Str(a,"style");
-   object resolved=string.IsNullOrEmpty(style)||style=="Normal"?doc.Styles[-1]:doc.Styles[style];
+   object resolved=ParagraphStyle(doc,Str(a,"style"));
    Require((int)doc.Range(start,start).Tables.Count==0);
    return new Plan{Count=texts.Length,Metadata=new Args{{"paragraphs_inserted",texts.Length},{"first_paragraph",first}},Apply=()=>{
     doc.Range(start,start).Text=block;
+    object style=resolved is int id?doc.Styles[id]:resolved;
     for(int i=0;i<texts.Length;i++){
-     dynamic p=doc.Paragraphs[first+i];p.Style=resolved;
+     dynamic p=doc.Paragraphs[first+i];p.Style=style;
      Require((string)p.Range.Text==texts[i]+"\r");
     }
    }};

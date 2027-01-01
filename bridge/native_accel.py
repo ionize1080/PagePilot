@@ -155,8 +155,9 @@ def read_text(path, start=1, count=50, max_chars=6000, offset=0, max_bytes=100 *
     })
 
 
-def search_text(path, query, start=1, scan_units=200, limit=10, case_sensitive=False, whole_word=False, max_bytes=100 * 1024 * 1024):
+def search_text(path, query, start=1, scan_units=200, limit=10, case_sensitive=False, whole_word=False, max_bytes=100 * 1024 * 1024, workspace_id='', revision=''):
     return call('search_text', {
+        'workspace_id': workspace_id, 'revision': revision,
         'path': str(path),
         'query': query,
         'start': start,
@@ -168,8 +169,9 @@ def search_text(path, query, start=1, scan_units=200, limit=10, case_sensitive=F
     })
 
 
-def grep_files(files, query, max_hits=50, max_per_file=5, context_lines=0, case_sensitive=False, whole_word=False, max_bytes=100 * 1024 * 1024):
+def grep_files(files, query, max_hits=50, max_per_file=5, context_lines=0, case_sensitive=False, whole_word=False, max_bytes=100 * 1024 * 1024, workspace_id=''):
     return call('grep_files', {
+        'workspace_id': workspace_id,
         'files': files,
         'query': query,
         'max_hits': max_hits,

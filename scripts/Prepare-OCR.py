@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import shutil
 import time
@@ -18,6 +19,26 @@ ASSETS = {
 }
 ORT = ('https://files.pythonhosted.org/packages/8b/f4/6b89e297b93704345f0f3f8c62229bee323ef25682a3f9b4f89a39324950/onnxruntime-1.24.4-cp312-cp312-win_amd64.whl',
        '535b29475ca42b593c45fbb2152fbf1cdf3f287315bf650e6a724a0a1d065cdb')
+
+# All four x64 VC imports of the pinned ONNX Runtime. The Rust executable
+# alone does not depend on these. Never resolve them from a user's PATH.
+CRT = {
+    'msvcp140.dll': 'def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb',
+    'msvcp140_1.dll': '2dd670f874562fbdca5b022df1943d70a57ba91fde559280e3a1daebe4db2380',
+    'vcruntime140.dll': '184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2',
+    'vcruntime140_1.dll': 'e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605',
+}
+
+
+def stage_crt(src, dst):
+    files = {}
+    for name, digest in CRT.items():
+        data = (src / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f'{name}: use --crt-dir with the x64 VC Redistributable 14.50.35719.0')
+        files[name] = data
+    for name, data in files.items():
+        (dst / name).write_bytes(data)
 
 
 def fetch(cache,url,digest):
@@ -63,10 +84,13 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--root',type=Path,default=repo/'dist')
     p.add_argument('--cache',type=Path,default=repo/'.temp'/'ocr-models')
+    p.add_argument('--crt-dir',type=Path,default=os.environ.get('PAGEPILOT_CRT_DIR') or
+                   Path(os.environ.get('SystemRoot','C:/Windows'))/'System32')
     args=p.parse_args()
     dst=args.root/'bridge'/'ocr'
     dst.mkdir(exist_ok=True,parents=True)
     args.cache.mkdir(exist_ok=True,parents=True)
+    stage_crt(args.crt_dir, dst)
     shutil.copyfile(repo/'native/pagepilot-ocr/target/release/pagepilot-ocr.exe',dst/'pagepilot-ocr.exe')
     rust_notices(repo,dst)
     for name,spec in ASSETS.items():

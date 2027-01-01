@@ -1,6 +1,5 @@
 """Read-only WPS/Office compatibility and paged XML packages. No application launch."""
 from pathlib import PurePosixPath
-import re
 import zipfile
 
 WPS = {'.wps':'.doc', '.wpt':'.doc', '.et':'.xls', '.ett':'.xls', '.dps':'.ppt', '.dpt':'.ppt'}

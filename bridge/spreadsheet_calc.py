@@ -90,7 +90,7 @@ class FormulaGrid:
                     raise ValueError('函数参数不支持隐式文本或布尔值转换。')
                 flat=[v for a in arguments for v in (a if isinstance(a,list) else [a])]
                 if name in ('SUM','COUNT','AVERAGE','MIN','MAX'):
-                    for argument, value in zip(node.args, arguments):
+                    for argument, value in zip(node.args, arguments,strict=True):
                         is_reference = isinstance(argument, ast.Name) and argument.id in refs
                         if not is_reference and isinstance(value,(str,bool)):
                             raise ValueError('聚合公式不支持非引用参数的隐式文本或布尔值转换。')

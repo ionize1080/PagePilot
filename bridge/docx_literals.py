@@ -156,7 +156,7 @@ def prepare(filename, old, new, author=None):
             size += len(piece)
             ends.append(size)
 
-        def span(first, last, deleted=False):
+        def span(first, last, deleted=False, *, ends=ends, runs=runs, text=text):
             while first < last:
                 index = bisect_right(ends, first)
                 stop = min(last, ends[index])

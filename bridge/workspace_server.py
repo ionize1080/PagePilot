@@ -196,8 +196,8 @@ async def workspace_search(workspace_id: str, file_id: str, query: str, start: i
 
 
 @mcp.tool(annotations=READONLY)
-async def workspace_grep(workspace_id: str, query: str, directory_id: str = '', extensions: list[str] | None = None, max_depth: int = 0, max_hits: int = 40, max_per_file: int = 5, context_lines: int = 0, case_sensitive: bool = False, whole_word: bool = False) -> dict:
-    """Fast multi-file literal content grep across authorized text, code, config, markdown, email, calendar, and subtitle files (accelerated by native Rust engine). Bounded to <=400 files and 2.5s budget; binary PDF/Office/images are skipped (use workspace_search on those). Use extensions (e.g. ['.py','.ts']) or directory_id to narrow scope. context_lines 0..3."""
+async def workspace_grep(workspace_id: str, query: str, directory_id: str = '', extensions: list[str] | None = None, max_depth: int = 0, max_hits: int = 40, max_per_file: int = 5, context_lines: int = 0, case_sensitive: bool = False, whole_word: bool = False, include_documents: bool = False) -> dict:
+    """Fast literal search across authorized text, code, config, email and subtitle files. include_documents=true also searches the first 500 units per DOCX/XLSX/PPTX, PDF text layer, OFD and ODF. No OCR. Up to 400 files, soft budget 2.5 s. Narrow with extensions or directory_id. Check skipped_documents, truncated and budget_reached. Continue with workspace_search per file. context_lines 0..3."""
     return await worker('grep', locals())
 
 
@@ -235,10 +235,10 @@ async def workspace_analyze(workspace_id: str, file_id: str = '', sheet: str = '
 
 
 @mcp.tool(annotations=READONLY)
-async def workspace_excel_info(workspace_id: str) -> dict:
-    """Detect installed Excel and probe modern functions. Starts and closes a separate HIDDEN Excel instance; never attaches to user workbooks. Native operations require Windows Excel 2010 Standard or newer. Default compatibility is excel2010, classic native PivotTables (version 14), ordinary charts and legacy formulas. Modern functions are tested individually, not inferred from version 16. On 2010, use transform lookup/filters/sort_by/unique_by to compute compatible result tables. These are values, not spill formulas. No Power Query, Data Model, Power Pivot, Python-in-Excel or Copilot automation. If Excel is unavailable, workspace_analyze remains an offline option."""
+async def workspace_excel_info(workspace_id: str, properties: str = '') -> dict:
+    """Pass properties="pivot" or "chart" for the configurable object schema. Omit it to detect installed Excel and probe modern functions. Starts and closes a separate HIDDEN Excel instance; never attaches to user workbooks. Native operations require Windows Excel 2010 Standard or newer. Default compatibility is excel2010, classic native PivotTables (version 14), ordinary charts and legacy formulas. Modern functions are tested individually, not inferred from version 16. On 2010, use transform lookup/filters/sort_by/unique_by to compute compatible result tables. These are values, not spill formulas. No Power Query, Data Model, Power Pivot, Python-in-Excel or Copilot automation. If Excel is unavailable, workspace_analyze remains an offline option."""
     async with excel_semaphore:
-        return await worker('excel_info', {'workspace_id': workspace_id})
+        return await worker('excel_info', {'workspace_id': workspace_id,'properties':properties})
 
 
 @mcp.tool(annotations=READONLY)
@@ -266,7 +266,8 @@ async def workspace_excel_edit(workspace_id: str, actions: list[dict], file_id: 
     describe: sheet,range,columns:[numeric headers],target_sheet. Reports count/missing/sum/mean/median/min/max/sample stdev/inclusive Q1,Q3. Non-numeric values fail. correlation: same, exactly two columns; Pearson, pairwise blank omission reported, constant columns fail.
     pivot: source_sheet,source_range (includes unique headers),target_sheet,target_cell=A3,name (ASCII),rows:[headers],columns:[headers],filters:[{field,value}],values:[{field,aggregate:sum/count/mean/min/max/product/count_numbers/stdev/stdevp/var/varp,name,number_format}],grand_totals:true. Creates a REAL Excel 2010 PivotTable, adjustable and refreshable, with saved cache. No distinct count/Data Model; use transform unique_by first.
     refresh_pivot: sheet,name; optional source_sheet,source_range to include added rows. Refreshes local cache; no external data connections.
-    chart: sheet,range,target_sheet(optional),type:column/bar/line/pie/scatter/area,title. Uses Excel 2010 chart types.
+    pivot_edit: sheet,name. Both pivot and pivot_edit accept layout:compact/tabular/outline, repeat_labels, subtotals:off/automatic, style, sort_by:[{field,by,descending}], filters:[{field,value or values}], properties. On creation each metric may use show_as,base_field,base_item.
+    chart: sheet,range,target_sheet,name,type,title,chart_style,legend_position,properties. pivot_chart: sheet,pivot_name instead of range, optional field_buttons. Validates native PivotLayout. chart_edit: chart sheet and name, then style or type changes. Request workspace_excel_info(properties="pivot" or "chart") for supported targets, property names and types. Example properties={"y_axis":{"MaximumScale":100},"group:1":{"GapWidth":80}}.
 
     Input XLSX with macros, external connections or embedded objects is rejected; source is never executed as code. Result includes saved file ID, sheet inventory, action results and provenance. Generated files appear under the workspace's analysis papers. Cite actual computed output, not just formulas; Word edits retain their normal approval workflow."""
     arguments = locals()

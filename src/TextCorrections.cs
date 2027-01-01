@@ -32,7 +32,9 @@ namespace PagePilot {
        !item.TryGetValue("new",out var newValue)||!Literal(newValue)||Equals(oldValue,newValue))return Problem("INVALID");
     string oldText=(string)oldValue,newText=(string)newValue;
     dynamic p=doc.Paragraphs[index].Range;
-    if((bool)p.Information[12]||(int)p.Fields.Count>0||(int)p.ContentControls.Count>0||
+    // Information[wdWithInTable] forces repagination and can change the
+    // first Flat OPC snapshot of an otherwise untouched document.
+    if((int)p.Tables.Count>0||(int)p.Fields.Count>0||(int)p.ContentControls.Count>0||
        p.ParentContentControl!=null||(int)p.Revisions.Count>0||(int)p.InlineShapes.Count>0||
        (int)p.OMaths.Count>0)return Problem("UNSUPPORTED");
     string text=(string)p.Text??"";

@@ -1,8 +1,12 @@
 """Verified merge of closed DOCX packages. Never open Word or fetch linked content."""
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack
+from functools import lru_cache
+from time import perf_counter
 from copy import deepcopy
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import sha256, file_digest
 from io import BytesIO
 import os
 from pathlib import Path
@@ -24,6 +28,42 @@ DRAW = '{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}
 ID, VAL = W+'id', W+'val'
 STYLES, NUM, TYPES = 'word/styles.xml', 'word/numbering.xml', '[Content_Types].xml'
 REFERENCE = {W+k for k in ('pStyle', 'rStyle', 'tblStyle', 'basedOn', 'link', 'next', 'numStyleLink', 'styleLink')}
+AUDIT_TAGS = {W+k for k in ('t','delText','instrText','tab','br','drawing','pict','tbl','tr','tc',
+             'gridSpan','vMerge','hyperlink','sectPr','footnoteReference','endnoteReference','commentReference')}
+AUDIT_TAGS.add('{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath')
+NS = {'r':REL[:-1], 'o':'urn:schemas-microsoft-com:office:office'}
+MAX_BATCH = 1024*1024*1024
+MAX_CONTENT = 256*1024*1024
+MEMORY_INPUT = 8*1024*1024
+
+
+def media(name):
+    return name.startswith('word/media/') and name.lower().endswith(
+        ('.png','.jpg','.jpeg','.bmp','.gif','.tif','.tiff','.emf','.wmf','.webp'))
+
+
+@dataclass(frozen=True)
+class Media:
+    path: Path
+    name: str
+    digest: bytes
+    size: int
+
+
+def archive(path):
+    # Retain strict XML limits even for image-heavy inputs.
+    z=checked_zip(path,stream='word')
+    if any(i.file_size>64*1024*1024 and not media(i.filename) for i in z.infolist()):
+        z.close()
+        raise Rejected('FILE_LIMIT')
+    return z
+
+
+def part_data(z,info,path):
+    if isinstance(path,Path) and media(info.filename):
+        with z.open(info) as f:
+            return Media(path,info.filename,file_digest(f,'sha256').digest(),info.file_size)
+    return z.read(info)
 
 
 def require(test, code='FILE_COMPLEX'):
@@ -51,8 +91,12 @@ def element(data):
 class Package:
     def __init__(self, data):
         self.nodes = {}
-        with checked_zip(BytesIO(data)) as z:
-            self.parts = {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
+        self.relations = {}
+        self.counters = {}
+        self.style_index = self.template = self.images = self.stories = self.bookmarks = None
+        self.num_after = {}
+        with archive(data if isinstance(data,Path) else BytesIO(data)) as z:
+            self.parts = {i.filename: part_data(z,i,data) for i in z.infolist() if not i.is_dir()}
             require(len(self.parts) == sum(not i.is_dir() for i in z.infolist()), 'FILE_INVALID')
         self.types = self.node(TYPES)
         self.overrides = {i.get('PartName').lstrip('/'): i.get('ContentType') for i in self.types.iter(CT+'Override')}
@@ -71,7 +115,34 @@ class Package:
         self.even = any(n.tag == W+'evenAndOddHeaders' and n.get(VAL) not in ('0','false','off') for n in settings)
         self.body = self.node(PART).find(W+'body')
         require(self.body is not None and len(self.body) and self.body[-1].tag == W+'sectPr')
-        require(not any(e.tag in (W+'altChunk', W+'dataBinding', W+'subDoc') for e in self.body.iter()))
+        require(next(self.body.iter(W+'altChunk', W+'dataBinding', W+'subDoc'),None) is None)
+
+    def allocate(self, root, tag, attr, count):
+        key = (root,tag,attr)
+        if key not in self.counters:
+            self.counters[key] = next_id(root,tag,attr)
+        first = self.counters[key]
+        self.counters[key] += count
+        return first
+
+    def source_styles(self, data):
+        # One immutable, byte-matched template per transaction. Only the
+        # referenced closure is ever cloned or attached to the target.
+        if self.template is None or self.template[0] != data:
+            styles = {s.get(W+'styleId'):s for s in element(data).iterchildren(W+'style')}
+            default = next((k for k,s in styles.items() if s.get(W+'default') in ('1','true','on')
+                            and s.get(W+'type')=='paragraph'),None)
+            self.template = (data,styles,default)
+        return self.template[1:]
+
+    def image_key(self, part, data, kind):
+        if (not part.startswith('word/media/') or not kind or not kind.startswith('image/')
+                or not isinstance(data,(bytes,Media)) or relfile(part) in self.parts):
+            return None
+        if isinstance(data,Media):
+            return (kind,posixpath.splitext(part)[1].lower(),data.size,data.digest)
+        # Python dictionaries compare exact bytes, not just their hash.
+        return (kind,posixpath.splitext(part)[1].lower(),data)
 
     def node(self, name):
         if name not in self.nodes:
@@ -91,9 +162,13 @@ class Package:
         if key not in self.parts:
             self.nodes[key] = self.parts[key] = ET.Element(PKG+'Relationships', nsmap={None:PKG[1:-1]})
         rels = self.node(key)
-        rid = 'rIdPP'+str(len(rels)+1)
-        while any(i.get('Id') == rid for i in rels):
+        if key not in self.relations:
+            self.relations[key] = {item.get('Id') for item in rels}
+        ids = self.relations[key]
+        rid = 'rIdPP'+str(len(ids)+1)
+        while rid in ids:
             rid += 'x'
+        ids.add(rid)
         item = ET.SubElement(rels, PKG+'Relationship', Id=rid, Type=kind,
                              Target=name if external else posixpath.relpath(name, posixpath.dirname(part)))
         if external:
@@ -107,8 +182,23 @@ class Package:
         return self.node(name)
 
     def save(self, fp):
-        with zipfile.ZipFile(fp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=3) as z:
+        with zipfile.ZipFile(fp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=3) as z, ExitStack() as current:
+            opened=None
             for name, data in self.parts.items():
+                if isinstance(data,Media):
+                    if opened!=data.path:
+                        current.close()
+                        source=current.enter_context(archive(data.path))
+                        opened=data.path
+                    h=sha256()
+                    info=zipfile.ZipInfo(name)
+                    info.file_size=data.size
+                    with source.open(data.name) as src,z.open(info,'w') as dst:
+                        while chunk:=src.read(512*1024):
+                            h.update(chunk)
+                            dst.write(chunk)
+                    require(h.digest()==data.digest,'FILE_CHANGED')
+                    continue
                 if name in self.nodes:
                     data = ET.tostring(self.nodes[name], encoding='UTF-8', xml_declaration=True, standalone=True)
                 z.writestr(name, data)
@@ -116,12 +206,8 @@ class Package:
 
 def audit(body):
     # Order, exact run text, tables (including merges), graphics and fields.
-    for n in body.iter():
-        if n.tag in (W+'t', W+'delText', W+'instrText', W+'tab', W+'br', W+'drawing', W+'pict',
-                     W+'tbl', W+'tr', W+'tc', W+'gridSpan', W+'vMerge', W+'hyperlink', W+'sectPr',
-                     W+'footnoteReference', W+'endnoteReference', W+'commentReference',
-                     '{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath'):
-            yield (n.tag, n.text or '', n.get(VAL))
+    for n in body.iter(*AUDIT_TAGS):
+        yield (n.tag, n.text or '', n.get(VAL))
 
 
 def next_id(root, tag, attr):
@@ -133,6 +219,7 @@ class Importer:
         self.dst, self.src = dest, src
         self.prefix = 'PP'+str(number)+'_'
         self.copied, self.links = {}, {}
+        self.by_id = {}
         self.parts = {PART:src.node(PART)}
         self.styles = {}
         self.nums = {}
@@ -145,8 +232,21 @@ class Importer:
         name = posixpath.join(d, self.prefix+base)
         while name in self.dst.parts:
             name = posixpath.join(d, 'x'+posixpath.basename(name))
-        self.copied[part] = name
         kind = self.src.overrides.get(part) or self.src.defaults.get(base.split('.')[-1].lower())
+        image = self.src.image_key(part,self.src.parts[part],kind)
+        if image is not None:
+            if self.dst.images is None:
+                self.dst.images = {}
+                for p, data in self.dst.parts.items():
+                    mime = self.dst.overrides.get(p) or self.dst.defaults.get(p.split('.')[-1].lower())
+                    k = self.dst.image_key(p,data,mime)
+                    if k is not None:
+                        self.dst.images[k] = p
+            if image in self.dst.images:
+                self.copied[part] = self.dst.images[image]
+                return self.copied[part]
+            self.dst.images[image] = name
+        self.copied[part] = name
         self.dst.put(name, self.src.parts[part], kind)
         if part.endswith('.xml') and self.src.node(part).tag in (W+'hdr', W+'ftr'):
             self.parts[name] = self.dst.node(name)
@@ -162,13 +262,16 @@ class Importer:
         return name
 
     def references(self, root, part):
-        for n in root.iter():
-            for key, value in list(n.attrib.items()):
+        for n in root.xpath('descendant-or-self::*[@r:* or @o:relid]',namespaces=NS):
+            for key, value in n.attrib.items():
                 if not key.startswith(R) and key != '{urn:schemas-microsoft-com:office:office}relid':
                     continue
                 if (part,value) not in self.links:
-                    rels = self.src.node(relfile(part))
-                    old = next((r for r in rels if r.get('Id')==value), None)
+                    if part not in self.by_id:
+                        rels = self.src.node(relfile(part))
+                        self.by_id[part] = {r.get('Id'):r for r in rels}
+                        require(len(self.by_id[part]) == len(rels))
+                    old = self.by_id[part].get(value)
                     require(old is not None)
                     external = old.get('TargetMode')=='External'
                     path = old.get('Target') if external else self.copy(target(part,old))
@@ -184,7 +287,6 @@ class Importer:
             # Threaded replies carry cross-part identities beyond legacy comments.
             require(singular!='comment' or not any(n.startswith('word/commentsExt') for n in self.src.parts))
             dest = self.dst.ensure(name,singular+'s',singular+'s')
-            start = next_id(dest,W+singular,ID)
             mapping = {}
             for item in list(self.src.node(name)):
                 special = item.get(W+'type')
@@ -192,9 +294,9 @@ class Importer:
                     if any(n.get(W+'type')==special for n in dest):
                         continue
                 else:
+                    start = self.dst.allocate(dest,W+singular,ID,1)
                     mapping[item.get(ID)] = str(start)
                     item.set(ID,str(start))
-                    start += 1
                 self.references(item,name)
                 self.parts[name+':'+item.get(ID)] = item
                 dest.append(item)
@@ -209,14 +311,19 @@ class Importer:
         dest = self.dst.ensure(NUM,'numbering','numbering')
         idmap = {}
         for tag, attr, mapping in [('numPicBullet','numPicBulletId',{}),('abstractNum','abstractNumId',idmap),('num','numId',self.nums)]:
-            new = next_id(dest,W+tag,W+attr)
+            nodes = list(root.iterchildren(W+tag))
+            if not nodes:
+                continue
+            new = self.dst.allocate(dest,W+tag,W+attr,len(nodes))
             following = {W+'numIdMacAtCleanup'}
             if tag!='num':
                 following.add(W+'num')
             if tag=='numPicBullet':
                 following.add(W+'abstractNum')
-            at = next((i for i,k in enumerate(dest) if k.tag in following), len(dest))
-            for n in list(root.iterchildren(W+tag)):
+            if tag not in self.dst.num_after:
+                self.dst.num_after[tag] = next((k for k in dest if k.tag in following),None)
+            anchor=self.dst.num_after[tag]
+            for n in nodes:
                 self.references(n,NUM)
                 mapping[n.get(W+attr)] = str(new)
                 n.set(W+attr,str(new))
@@ -229,8 +336,17 @@ class Importer:
                     if token is not None:
                         token.set(VAL,sha256((self.prefix+str(new)).encode()).hexdigest()[:8].upper())
                 self.parts['num:'+tag+str(new)] = n
-                dest.insert(at,n)
-                at+=1
+                if anchor is None:
+                    dest.append(n)
+                else:
+                    anchor.addprevious(n)
+            if tag=='num':
+                before=self.dst.num_after.get('abstractNum')
+                if before is None or before.tag!=W+'num':
+                    self.dst.num_after['abstractNum']=nodes[0]
+            if tag in ('abstractNum','num'):
+                # Picture definitions must precede every abstract/num definition.
+                self.dst.num_after.pop('numPicBullet',None)
             if tag=='numPicBullet':
                 for bid in root.iter(W+'lvlPicBulletId'):
                     if bid.get(VAL) in mapping:
@@ -241,12 +357,13 @@ class Importer:
         # must not silently turn e.g. a blue heading into a red one.
         roots=list(self.parts.values())
         if STYLES in self.src.parts:
-            src = {s.get(W+'styleId'):s for s in self.src.node(STYLES).iterchildren(W+'style')}
+            src,default = self.dst.source_styles(self.src.parts[STYLES])
             dest = self.dst.ensure(STYLES,'styles','styles')
-            existing={s.get(W+'styleId'):s for s in dest.iterchildren(W+'style')}
-            names={n.get(VAL,'').casefold() for n in dest.iter(W+'name')}
-            default=next((k for k,s in src.items() if s.get(W+'default') in ('1','true','on') and s.get(W+'type')=='paragraph'),None)
-            needed={n.get(VAL) for root in roots for n in root.iter() if n.tag in REFERENCE}
+            if self.dst.style_index is None:
+                self.dst.style_index = ({s.get(W+'styleId'):s for s in dest.iterchildren(W+'style')},
+                                        {n.get(VAL,'').casefold() for n in dest.iter(W+'name')})
+            existing,names = self.dst.style_index
+            needed={n.get(VAL) for root in roots for n in root.iter(*REFERENCE)}
             if default:
                 needed.add(default)
             while needed:
@@ -259,6 +376,7 @@ class Importer:
                         n.tag in REFERENCE or n.tag==W+'numId' for n in style.iter()):
                     self.styles[key]=key
                     continue
+                style=deepcopy(style)
                 new=key if key not in existing else self.prefix+key
                 while new in existing:
                     new='x'+new
@@ -289,7 +407,7 @@ class Importer:
                         if prop.find(W+'pStyle') is None:
                             prop.insert(0,ET.Element(W+'pStyle',{VAL:default}))
         for tree in roots:
-            for n in tree.iter():
+            for n in tree.iter(*REFERENCE,W+'numId'):
                 if n.tag in REFERENCE and n.get(VAL) in self.styles:
                     n.set(VAL,self.styles[n.get(VAL)])
                 if n.tag == W+'numId' and n.get(VAL) in self.nums:
@@ -300,11 +418,16 @@ class Importer:
         # Without an explicit empty first header/footer Word inherits the
         # preceding document's story. Keep later internal links unchanged.
         first = next(src.body.iter(W+'sectPr'))
+        if dst.stories is None:
+            dst.stories = {}
         for kind, story in [('header','hdr'), ('footer','ftr')]:
             tag = W+kind+'Reference'
-            previous = {n.get(W+'type') for n in dst.body.iter(tag)}
+            if tag not in dst.stories:
+                dst.stories[tag] = {n.get(W+'type') for n in dst.body.iter(tag)}
+            previous = dst.stories[tag]
             current = {n.get(W+'type'):n for n in first.iterchildren(tag)}
             missing = previous - current.keys()
+            previous.update(n.get(W+'type') for n in src.body.iter(tag))
             if missing:
                 name = 'word/'+self.prefix+kind+'.xml'
                 blank = ET.Element(W+story, nsmap={'w':W[1:-1]})
@@ -322,7 +445,7 @@ class Importer:
         mode.set(VAL,'nextPage' if page_break else 'continuous')
         section=dst.body[-1]
         dst.body.remove(section)
-        last=dst.body[-1] if len(dst.body) else None
+        last=dst.body[-1] if next(iter(dst.body),None) is not None else None
         if last is None or last.tag!=W+'p' or last.find(W+'pPr/'+W+'sectPr') is not None:
             last=ET.SubElement(dst.body,W+'p')
         prop=last.find(W+'pPr')
@@ -337,14 +460,18 @@ class Importer:
         self.notes()
         self.numbering()
         self.formatting()
-        draw_id = next_id(self.dst.body,DRAW,'id')
-        for item in self.src.body.iter(DRAW):
+        drawings = list(self.src.body.iter(DRAW))
+        draw_id = self.dst.allocate(self.dst.body,DRAW,'id',len(drawings))
+        for item in drawings:
             item.set('id',str(draw_id))
             draw_id+=1
-        names={n.get(W+'name','').casefold() for n in self.dst.body.iter(W+'bookmarkStart')}
-        idx=next_id(self.dst.body,W+'bookmarkStart',ID)
+        if self.dst.bookmarks is None:
+            self.dst.bookmarks={n.get(W+'name','').casefold() for n in self.dst.body.iter(W+'bookmarkStart')}
+        names=self.dst.bookmarks
+        bookmarks=list(self.src.body.iter(W+'bookmarkStart'))
+        idx=self.dst.allocate(self.dst.body,W+'bookmarkStart',ID,len(bookmarks))
         mapping={}
-        for item in self.src.body.iter(W+'bookmarkStart'):
+        for item in bookmarks:
             name=item.get(W+'name','')
             if name.casefold() in names:
                 # Do not silently redirect a REF or PAGEREF to a different file.
@@ -382,8 +509,8 @@ def validate(package, evidence, sections):
                 if link.get('TargetMode')!='External':
                     require(target(owner,link) in package.parts)
             if owner in package.parts and owner.endswith('.xml'):
-                for n in package.node(owner).iter():
-                    require(all(v in ids for k,v in n.attrib.items() if k.startswith(R)))
+                for value in package.node(owner).xpath('descendant-or-self::*/@r:*',namespaces=NS):
+                    require(value in ids)
     count=Counter(t[0] for t in evidence)
     return dict(sections=sections, tables=count[W+'tbl'], drawings=count[W+'drawing']+count[W+'pict'],
                 hyperlinks=count[W+'hyperlink'], orderedBody=True, relationships=True)
@@ -393,13 +520,104 @@ def check_closed(path):
     require(not any((path.parent/('~$'+path.name[i:])).exists() for i in (0,1,2)), 'FILE_BUSY')
 
 
-def read_source(path):
+def read_source(path,expected=None):
     check_closed(path)
-    require(path.is_file() and not path.is_symlink() and path.stat().st_size<=MAX_BYTES,'FILE_INVALID')
+    require(path.is_file() and not path.is_symlink(),'FILE_INVALID')
     with path.open('rb') as f:
-        data=f.read(MAX_BYTES+1)
-    require(len(data)<=MAX_BYTES,'FILE_LIMIT')
+        size=os.fstat(f.fileno()).st_size
+        require(expected is None or size==expected,'FILE_CHANGED')
+        require(0<size<=MAX_BYTES,'FILE_LIMIT')
+        data=f.read(size+1)
+    require(len(data)==size,'FILE_CHANGED')
     return data
+
+
+def digest_source(path, size):
+    check_closed(path)
+    require(path.is_file() and not path.is_symlink(),'FILE_INVALID')
+    with path.open('rb') as f:
+        require(os.fstat(f.fileno()).st_size==size,'FILE_CHANGED')
+        return file_digest(f,'sha256').digest()
+
+
+@contextmanager
+def locked_inputs(plan):
+    """Large packages are read in place. Pin their identities during copy."""
+    with ExitStack() as stack:
+        if plan.streaming and os.name=='nt':
+            import win32file, pywintypes
+            for path in plan.sources:
+                try:
+                    h=win32file.CreateFile(str(path),0x80000000,1,None,3,0x00200000,None)
+                    stack.callback(h.Close)
+                    require(not win32file.GetFileInformationByHandle(h)[0]&0x400,'FILE_INVALID')
+                except pywintypes.error as exc:
+                    raise Rejected('FILE_BUSY') from exc
+        yield
+
+
+def ordered_reads(pool, paths, fn):
+    """A sliding window, never an unbounded executor.map over whole files."""
+    queue = deque()
+    for path in paths:
+        queue.append(pool.submit(fn,path))
+        if len(queue)==4:
+            yield queue.popleft().result()
+    while queue:
+        yield queue.popleft().result()
+
+
+@lru_cache(maxsize=1)
+def _guard():
+    if os.name!='nt' or os.environ.get('PAGEPILOT_DISABLE_RUST')=='1':
+        return None
+    import ctypes
+    import native_accel
+    binary=native_accel.find_binary()
+    if not binary:
+        return None
+    try:
+        dll=ctypes.CDLL(str(Path(binary).with_name('pagepilot_snapshot.dll')),winmode=0x900)
+        guard=dll.pp_merge_hold_v1
+        guard.restype=ctypes.c_ssize_t
+        guard.argtypes=(ctypes.c_wchar_p,ctypes.c_size_t,ctypes.c_void_p,ctypes.c_size_t)
+        return guard
+    except (AttributeError,OSError):
+        return None
+
+
+@contextmanager
+def verify_sources(plan):
+    """Close every acquired handle on any failure, including a late publish race."""
+    hold = _guard()
+    handles = []
+    def verify(entry):
+        path,size,digest=entry
+        if plan.streaming:
+            require(digest_source(path,size)==digest,'FILE_CHANGED')
+            return
+        if not hold:
+            require(sha256(read_source(path,size)).digest()==digest,'FILE_CHANGED')
+            return
+        import ctypes
+        check_closed(path)
+        name=str(path)
+        data=bytearray(size)
+        handle=hold(name,len(name.encode('utf-16-le'))//2,(ctypes.c_ubyte*size).from_buffer(data),size)
+        require(handle!=-2,'FILE_CHANGED')
+        require(handle>0,'FILE_BUSY')
+        handles.append(handle)
+        require(sha256(data).digest()==digest,'FILE_CHANGED')
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for _ in ordered_reads(pool,zip(plan.sources,plan.sizes,plan.digests,strict=True),verify):
+                pass
+        yield
+    finally:
+        if handles:
+            import _winapi
+            for h in handles:
+                _winapi.CloseHandle(h)
 
 
 def filename(value):
@@ -416,42 +634,75 @@ class Merge:
     sources: list
     digests: list
     page_break: bool
+    sizes: list
+    timings: dict
+    streaming: bool
 
     def commit(self):
+        try:
+            with locked_inputs(self):
+                return self._commit()
+        except OSError as exc:
+            raise Rejected('FILE_BUSY') from exc
+
+    def _commit(self):
         dest=None
         tmp=None
         evidence=[]
         sections=0
         try:
-            for i,(path,digest) in enumerate(zip(self.sources,self.digests),1):
-                data=read_source(path)
-                require(sha256(data).digest()==digest,'FILE_CHANGED')
-                src=Package(data)
-                evidence.extend(visible(src.body))
-                sections+=sum(1 for _ in src.body.iter(W+'sectPr'))
-                if dest is None:
-                    dest=src
-                else:
-                    Importer(dest,src,i).merge(self.page_break)
+            started=perf_counter()
+            parsed=imported=0
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                def load(entry):
+                    path,size,digest=entry
+                    if self.streaming:
+                        require(digest_source(path,size)==digest,'FILE_CHANGED')
+                        return path
+                    data=read_source(path,size)
+                    require(sha256(data).digest()==digest,'FILE_CHANGED')
+                    return data
+                for i,data in enumerate(ordered_reads(pool,zip(self.sources,self.sizes,self.digests,strict=True),load),1):
+                    tick=perf_counter()
+                    src=Package(data)
+                    evidence.extend(visible(src.body))
+                    sections+=sum(1 for _ in src.body.iter(W+'sectPr'))
+                    parsed+=perf_counter()-tick
+                    tick=perf_counter()
+                    if dest is None:
+                        dest=src
+                    else:
+                        Importer(dest,src,i).merge(self.page_break)
+                    imported+=perf_counter()-tick
+            writing=perf_counter()
             with tempfile.NamedTemporaryFile(dir=self.output.parent,prefix='.pagepilot-',suffix='.tmp',delete=False) as fp:
                 tmp=Path(fp.name)
                 dest.save(fp)
                 fp.flush()
                 os.fsync(fp.fileno())
-            require(tmp.stat().st_size<=MAX_BYTES,'FILE_LIMIT')
+            require(tmp.stat().st_size<=MAX_BATCH,'FILE_LIMIT')
+            images={k:v.digest for k,v in dest.parts.items() if isinstance(v,Media)}
             del dest,src,data
-            audit_result=validate(Package(tmp.read_bytes()),evidence,sections)
+            validating=perf_counter()
+            reopened=Package(tmp if self.streaming else tmp.read_bytes())
+            require(images=={k:v.digest for k,v in reopened.parts.items() if isinstance(v,Media)})
+            audit_result=validate(reopened,evidence,sections)
             result=dict(operation='merge_documents',status='completed',success=True,saved=True,verified=True,
                         count=len(self.sources),name=self.output.name,filename=str(self.output),audit=audit_result)
-            for path,digest in zip(self.sources,self.digests):
-                require(sha256(read_source(path)).digest()==digest,'FILE_CHANGED')
-            check_closed(self.output)
-            # Neither a race nor a retry may overwrite someone else's file.
-            if os.name=='nt':
-                os.rename(tmp,self.output)
-                tmp=None
-            else:
-                os.link(tmp,self.output)
+            verifying=perf_counter()
+            with verify_sources(self):
+                check_closed(self.output)
+                # Neither a race nor a retry may overwrite someone else's file.
+                if os.name=='nt':
+                    os.rename(tmp,self.output)
+                    tmp=None
+                else:
+                    os.link(tmp,self.output)
+            self.timings.update(parse=round(parsed*1000,2),remap=round(imported*1000,2),
+                read_wait=round((writing-started-parsed-imported)*1000,2),
+                serialize=round((validating-writing)*1000,2),audit=round((verifying-validating)*1000,2),
+                publish=round((perf_counter()-verifying)*1000,2),rust_guard=not self.streaming and bool(_guard()),
+                stream_media=self.streaming)
             return result
         except FileExistsError as exc:
             raise Rejected('FILE_EXISTS') from exc
@@ -470,6 +721,7 @@ class Merge:
 
 def prepare(args, document=None):
     try:
+        started=perf_counter()
         out=filename(args['target_filename'])
         files=[filename(p) for p in args['source_filenames']]
         require(2<=len(files)<=500,'FILE_LIMIT')
@@ -479,17 +731,32 @@ def prepare(args, document=None):
             active=Path(document['path']).resolve()
             require(active not in files and active!=out,'FILE_BUSY')
         check_closed(out)
-        total=expanded=0
-        digests=[]
-        for path in files:
-            data=read_source(path)
-            total+=len(data)
-            with checked_zip(BytesIO(data)) as z:
+        total=expanded=control=0
+        digests,sizes=[],[]
+        def inspect(path):
+            size=path.stat().st_size
+            require(0<size<=MAX_BATCH,'FILE_LIMIT')
+            if size>MEMORY_INPUT:
+                digest=digest_source(path,size)
+                source=path
+            else:
+                data=read_source(path,size)
+                size,digest,source=len(data),sha256(data).digest(),BytesIO(data)
+            with archive(source) as z:
                 require(PART in z.namelist() and TYPES in z.namelist(),'FILE_INVALID')
-                expanded+=sum(info.file_size for info in z.infolist())
-            require(total<=MAX_BYTES and expanded<=256*1024*1024,'FILE_LIMIT')
-            digests.append(sha256(data).digest())
+                return (size,sum(info.file_size for info in z.infolist()),digest,
+                        sum(i.file_size for i in z.infolist() if not media(i.filename)))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for size,unpacked,digest,nonmedia in ordered_reads(pool,files,inspect):
+                total+=size
+                expanded+=unpacked
+                control+=nonmedia
+                require(total<=MAX_BATCH and expanded<=MAX_BATCH and control<=MAX_CONTENT,'FILE_LIMIT')
+                digests.append(digest)
+                sizes.append(size)
         args.update(target_filename=str(out),source_filenames=[str(p) for p in files])
-        return Merge(out,files,digests,args.get('add_page_breaks',True))
+        return Merge(out,files,digests,args.get('add_page_breaks',True),sizes,
+                     dict(prepare=round((perf_counter()-started)*1000,2)),
+                     max(sizes)>MEMORY_INPUT or total>MAX_BYTES or expanded>MAX_CONTENT)
     except (OSError,zipfile.BadZipFile,ValueError,TypeError,KeyError) as exc:
         raise Rejected('FILE_INVALID') from exc

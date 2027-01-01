@@ -1,0 +1,51 @@
+# Additional paraphrases and near-neighbor intents. Keep separate from development questions.
+pagepilot_context|continue past a very long paragraph without losing the end|当前段落被截断后怎么续读
+pagepilot_selection|inspect only what I highlighted with the mouse|只看鼠标选中的字
+word_live_get_page_text|extract page 13 from the open Word file|Word只读第13页文字
+pagepilot_header_lines|trace an inherited border above the footer|找到页脚线所属的节
+pagepilot_remove_header_lines|delete only the line under a header|只清除页眉线不要动文字
+pagepilot_insert_caption|number the illustration below it|图片下要带自动编号的图注
+word_live_insert_paragraphs|add three lines after paragraph nine|第九段后面一次加三段
+pagepilot_text_layout|apply a right indent of 1cm|右侧缩进一厘米
+pagepilot_text_layout|keep this paragraph together on one page|让这一段不要跨到下页
+pagepilot_objects|read properties of the existing object|查看指定对象的属性
+pagepilot_object_edit|adjust the distance between columns in a chart|调整图表柱子间的间距
+pagepilot_object_edit|edit just the format of the secondary value axis|修改次坐标轴数字格式
+pagepilot_object_edit|switch chart legend from the right to the bottom|图例放在下方
+pagepilot_object_create|draw an area diagram with monthly categories|新建按月的面积图
+pagepilot_object_create|put a table of contents at the front|开头加个目录
+pagepilot_object_edit|change the text inside a SmartArt node|修改组织架构节点文字
+pagepilot_apply_hierarchy|turn existing titles into numbered heading levels|应用层级编号
+pagepilot_replace_batch|batch fix plain text errors in the current document|多段文字批量纠错
+word_live_get_undo_history word_live_undo|undo my last paragraph edit|撤回上一次操作
+word_live_save|save as another docx|将Word另存为新文件
+pagepilot_export_pdf|produce PDF without saving the open document|只输出PDF不要保存原稿
+merge_documents|stitch together closed Word files preserving order|顺序合编几份关闭的docx
+workspace_find|look for filenames ending in .pptx|按名称找幻灯片文件
+workspace_list|what is inside this rar|打开压缩包查看目录
+workspace_grep|look for the same phrase across many files|跨文件查找一段文字
+workspace_search|search a single source case sensitively|一个文件里区分大小写找词
+workspace_read|read slide text along with its notes|读取演示文稿和备注
+workspace_view|zoom in on the upper corner of one PDF page|放大页面某个区域看细节
+workspace_read|see records from a SQLite database|查看数据库样本
+workspace_view|give me thumbnails for the first ten seconds of the clip|视频前十秒做抽帧预览
+workspace_read|access an encrypted scan|PDF提示加密了
+agent_batch|OCR a folder of receipts locally with no AI|整批扫描件用本地OCR不要复核
+agent_batch|copy searchable PDFs word for word|把有文字层的PDF逐字抄出
+agent_memory|what has actually completed so far|查看任务执行到哪一步
+agent_tasks agent_batch|dispatch independent jobs on the selected file refs|独立子任务分别处理文件
+agent_publish|combine completed notes into a markdown file|把已写好的章节发布成报告
+agent_insert|write those saved notes at the cursor in my open Word file|已保存章节写入活动Word
+workspace_excel_info|does this machine have dynamic array functions|探测本机Excel支持的函数
+workspace_excel_read|inspect stored values for the last rows in a spreadsheet|读工作表末尾几行的单元格
+workspace_excel_edit|remove duplicate keys before importing lookup values|按键值去重再做跨表匹配
+workspace_analyze|calculate grouped subtotals locally from a csv file|离线按组汇总CSV金额
+workspace_excel_edit|change PivotTable layout to tabular and repeat labels|把透视表改为表格形式重复标签
+workspace_excel_edit|build a chart tied to an existing pivot|原生透视图与透视表绑定
+workspace_excel_edit|calculate the sample standard deviation on a workbook copy|在分析副本算样本标准差
+workspace_excel_edit|plot the actual versus plan as columns plus a line on a sheet|在Excel做柱线组合图
+pagepilot_objects|[PP_NO_COMMIT] WORD_STALE_HANDLE on Word edit|对象返回STALE_HANDLE如何处理
+pagepilot_capabilities|[PP_NO_COMMIT] WORD_PROTECTED|受保护的文档能不能写
+pagepilot_context|recovery after WORD_UNDO_BUSY|收到撤销记录占用错误
+merge_documents|WORD_FILE_LIMIT for merge_documents|提示合并超限
+agent_memory|what if the tool returned PP_UNCONFIRMED|任务处于未确认状态

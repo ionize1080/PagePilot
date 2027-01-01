@@ -13,7 +13,6 @@ from word_document_server.utils.file_utils import ensure_docx_extension
 from word_document_server.core.comments import (
     extract_all_comments,
     filter_comments_by_author,
-    get_comments_for_paragraph
 )
 
 

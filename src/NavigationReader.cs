@@ -94,7 +94,7 @@ namespace PagePilot {
     row.Paragraph=++index;row.Start=start;row.End=end;row.Text=text;
     row.InToc|=tocRanges.Any(t=>row.Start>=t.Item1&&row.Start<t.Item2);
     rows.Add(row);
-    if(watch.ElapsedMilliseconds>=12){progress?.Invoke(index,count);await Task.Delay(1);watch.Restart();}
+    if(watch.ElapsedMilliseconds>=12){progress?.Invoke(index,count);await Task.Delay(1,cancel);watch.Restart();}
    }
    NavigationEngine.MarkDocumentTitles(rows);progress?.Invoke(count,count);return rows;
   }

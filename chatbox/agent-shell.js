@@ -44,23 +44,37 @@ function pagepilotCapabilities(model,provider){
     pagepilot-home{display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--pp-ink)}
     pagepilot-home pagepilot-mark{width:42px}
     pagepilot-home h1{margin:0;font-size:clamp(22px,3vw,29px);font-weight:600;line-height:1.45;letter-spacing:-.55px}
+    .App [data-pp-composer]{container:pp-composer / inline-size}
     .App #pagepilot-toolbar-slot{gap:2px!important;flex:none}
-    .App .mantine-Flex-root:has(>#pagepilot-toolbar-slot){min-width:0;flex-wrap:wrap}
+    .App #pp-approval{display:inline-grid;place-items:center;width:30px;height:30px;line-height:1;flex:none}
+    .App .mantine-Flex-root:has(>#pagepilot-toolbar-slot){display:contents}
     .App .mantine-Flex-root:has(>#pagepilot-toolbar-slot:not([expanded]))>button:not(:has(.tabler-icon-circle-plus)){display:none}
     .App #pagepilot-toolbar-slot>[aria-label="更多工具"]{order:3;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;color:var(--pp-muted);border:none;border-radius:8px;cursor:pointer;font-size:13px;letter-spacing:1px;background:transparent;line-height:1}
     .App #pagepilot-toolbar-slot>[aria-label="更多工具"]:is(:hover,[aria-expanded="true"]){background:var(--pp-soft);color:var(--pp-accent)}
     .App #pagepilot-toolbar-slot>[aria-label="更多工具"]:focus-visible{outline:2px solid var(--pp-accent)}
-    .App [data-pp-composer]>.shrink-0{flex-wrap:wrap}
-    .App [data-pp-composer]>.shrink-0>.ml-auto{min-width:min(135px,100%)}
+    .App [data-pp-composer]>.shrink-0{flex-wrap:nowrap;justify-content:flex-start!important;min-width:0}
+    .App [data-pp-composer]>.shrink-0>.ml-auto{flex:1 1 0;min-width:0;justify-content:flex-end}
+    .App [data-pp-composer]>.shrink-0>.ml-auto>div:last-child{flex:0 1 auto;min-width:0}
+    .App [data-pp-composer]>.shrink-0>.ml-auto button{max-width:100%;white-space:nowrap}
+    .App [data-pp-composer]>.shrink-0>.ml-auto button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .App .mantine-Flex-root:has(>#pagepilot-toolbar-slot)>button:has(.tabler-icon-circle-plus){flex:none;width:32px;padding:4px;justify-content:center}
+    /* Extra native tools occupy a separate row. Expansion never displaces
+       the approval switch, attachment button or model picker. */
+    .App [data-pp-composer]>.shrink-0:has(#pagepilot-toolbar-slot[expanded]){flex-wrap:wrap}
+    .App [data-pp-composer]>.shrink-0:has(#pagepilot-toolbar-slot[expanded])::after{content:"";order:1;flex-basis:100%;height:0}
+    .App .mantine-Flex-root:has(>#pagepilot-toolbar-slot[expanded])>button:not(:has(.tabler-icon-circle-plus)){order:2;margin-top:4px}
+    @container pp-composer (max-width:410px){
+      .App [data-pp-composer]>.shrink-0>.ml-auto>div:first-child{padding-inline:3px;max-width:55px;overflow:hidden}
+      .App [data-pp-composer]>.shrink-0>.ml-auto button{padding-inline:3px}
+    }
+    @container pp-composer (max-width:305px){
+      .App [data-pp-composer]>.shrink-0>.ml-auto button img{display:none}
+      .App [data-pp-composer]>.shrink-0>.ml-auto>div:first-child>svg{display:none}
+    }
     .App .system-msg:not([open]){padding-block:3px 9px;margin-bottom:0}
     .App :is(.user-msg,.assistant-msg) .mantine-Avatar-root:not(:has(img)){background:var(--pp-soft)!important}
     .App :is(.user-msg,.assistant-msg) .mantine-Avatar-root:not(:has(img)) svg{color:var(--pp-ink)!important}
     @media(max-width:540px){
-      .App [data-pp-composer]>.shrink-0{flex-wrap:wrap;row-gap:3px!important}
-      .App [data-pp-composer]>.shrink-0>.ml-auto{flex-basis:100%;justify-content:flex-end}
-      .App [data-pp-composer]>.shrink-0>.ml-auto>div:first-child{margin-right:auto;padding-left:5px}
-      .App [data-pp-composer] .mantine-Flex-root:has(>#pagepilot-toolbar-slot){max-width:100%;flex-wrap:wrap}
-      .App [data-pp-composer] .mantine-Flex-root:has(>#pagepilot-toolbar-slot)>button{padding-inline:6px}
       .App .msg-block{padding-inline:6px}
     }
     @media(max-height:460px){pagepilot-home h1{font-size:19px}pagepilot-home pagepilot-mark{display:none}}

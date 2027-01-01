@@ -13,11 +13,13 @@ Word MCP 现有 141 个工具，含 120 个上游工具。先调用 `pagepilot_c
 
 ## 原生图表与流程图
 
-在 `pagepilot_object_create` 中传入当前文档、插入点和 `kind`。图表使用 `chart`，例如下列 `parameters`。可用 column、line、bar 或 pie。每个系列的数值数量要与分类数量一致。需要本机 Excel，数据写入新图表的内嵌工作簿。图表现有数据、其他工作簿及外链不会被该创建操作写入。
+在 `pagepilot_object_create` 中传入当前文档、插入点和 `kind`。图表使用 `chart`，例如下列 `parameters`。可用 column、line、bar、pie、stacked_column、stacked_bar、doughnut、scatter、area 和 combo。散点图的 categories 必须为数字，饼图用单系列，组合图的最后一组是次轴折线。最多 256 个分类和 8 个系列。每个系列的数值数量要与分类数量一致。符合条件时使用 Rust 生成图表和内嵌工作簿，兼容路径需要本机 Excel。图表现有数据、其他工作簿及外链不会被该创建操作写入。
 
 ```json
 {"type":"line","title":"数量","categories":["一月","二月"],"series":[{"name":"样本","values":[13,17]}]}
 ```
+
+多个系列同改可用 [批量 series_set](RELEASE-v0.6.4.md)，把共享分类和所有变更放进一个请求。详细属性和示例见[图表接口](RELEASE-v0.6.3.md)。完整扩展属性用 `pagepilot_objects(kind="chart_schema")` 单独查询。
 
 ## Word 绘图
 
@@ -96,6 +98,7 @@ SmartArt 的层级与显示语言无关。用 `pagepilot_objects(kind="smartart"
 | convert_inline / convert_float | Word 支持转换的图片/形状 |
 | replace_image | 既有嵌入或浮动图片，path；保留受支持的布局属性 |
 | linearize / build_up / equation_text | 既有 OMath 公式；text 为线性公式 |
+| chart_format / series_style | chart，支持标题、坐标轴、图例、数据标签、颜色和按目标设置 properties。 |
 | series_set / series_delete | chart；index/name/values/categories，或 index |
 
 页眉页脚提供链接上一节、首页/奇偶页、页码起始和格式；section 提供纸张、方向、页边距、分节、分栏。表格提供行高、跨页、重复标题、单元格内边距、垂直对齐、底纹和逐边边框。对象文本局部修改使用明确范围，禁止整体覆盖包含单元格标记的范围。

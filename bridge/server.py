@@ -34,6 +34,7 @@ from mcp.types import ToolAnnotations
 
 
 def host(action, **kwargs):
+    start = time.perf_counter()
     import re
     import win32pipe
     name = os.environ["PAGEPILOT_PIPE"]
@@ -43,14 +44,26 @@ def host(action, **kwargs):
     token = os.environ["PAGEPILOT_TOKEN"]
     win32pipe.WaitNamedPipe(pipe, 10000)
     with open(pipe, "r+b", buffering=0) as conn:
-        conn.write((json.dumps(dict(action=action, token=token, **kwargs), ensure_ascii=False) + "\n").encode())
+        connected = time.perf_counter()
+        payload = (json.dumps(dict(action=action, token=token, **kwargs), ensure_ascii=False, separators=(',', ':')) + "\n").encode()
+        view = memoryview(payload)
+        while view:
+            written=conn.write(view)
+            if not written:
+                raise RuntimeError("Incomplete host request")
+            view=view[written:]
+        sent = time.perf_counter()
         import io
         line = io.BufferedReader(conn).readline(16 * 1024 * 1024)
         if not line.endswith(b"\n"):
             raise RuntimeError("Word response is incomplete or too large")
         result = json.loads(line)
-        if result.get("error"):
-            raise RuntimeError(result["error"])
+        if os.environ.get("PAGEPILOT_WORD_PERF") == "1":
+            event("host.rpc", f"{action} connect_ms={(connected-start)*1000:.3f} send_ms={(sent-connected)*1000:.3f} wait_ms={(time.perf_counter()-sent)*1000:.3f} tx={len(payload)} rx={len(line)}")
+        # A COMException may have an empty Message. The host still signals
+        # a fault with a non-null error, even when no text is available.
+        if not isinstance(result, dict) or "result" not in result or result.get("error") is not None:
+            raise RuntimeError((result.get("error") if isinstance(result, dict) else None) or "Word host request failed")
         return result["result"]
 
 
@@ -417,6 +430,8 @@ async def pagepilot_capabilities() -> dict:
             status="conditional";guidance="Tracking is enabled. Preserve it and use a compatible tracked edit only if requested."
         elif name == "merge_documents":
             status="conditional";guidance="Merge 2–500 closed .docx files in source_filenames order into a NEW target_filename. Section breaks preserve headers and layout. First document sets the theme. Never overwrite an existing target or repeat a successful merge."
+        elif name == "word_live_insert_paragraphs":
+            guidance="Use filename omitted or context.document.path. Use position=end alone to append, or target_paragraph_index (context index minus 1) with before/after. One plain string per paragraph. Built-in styles include Normal, Title, Subtitle, Heading 1..9, Caption."
         elif name in ("add_digital_signature",):
             status="limited";guidance="Visible signature metadata only, NOT a cryptographic certificate signature."
         elif not name.startswith(("word_live_","pagepilot_")) and name!="word_screen_capture":
@@ -445,17 +460,17 @@ def pagepilot_edit_objects(document: str, operation: str, paragraph: int = 1, te
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def pagepilot_objects(document: str, kind: str = "schema", scope: dict = None, start: int = 1, count: int = 50) -> dict:
-    """document MUST be the exact document.path from pagepilot_context (full path, not document.name). Read schema FIRST for exact properties, operations and version limits. Enumerate live objects with expiring handles. kind: schema, stories, range, section, header, footer, table, cell, row, column, border, field, bookmark, control, footnote, endnote, toc, inline, shape, chart, smartart, ole, equation, paragraph, style. Inspect a flowchart/vector via shape, including canvas items and connector endpoints. For detailed style use scope.style_index=0 for shape or 1-based canvas item. scope: area main/header/footer/story/shape/page; section, type (header 1 primary/2 first/3 even), chain, index, table, cell (1-based); start/end are absolute offsets within that story. count<=200. For merged tables use cell (physical cells with innerStart/innerEnd excluding the cell mark). Paragraphs include borderTop/borderBottom. Re-inspect after every edit. No OLE activation."""
+    """document MUST be the exact document.path from pagepilot_context (full path, not document.name). Read schema FIRST for exact properties, operations and version limits. Enumerate live objects with expiring handles. For read-only inspection set scope.include_handles=false to skip editable handles. kind: schema, chart_schema, stories, range, section, header, footer, table, cell, row, column, border, field, bookmark, control, footnote, endnote, toc, inline, shape, chart, smartart, ole, equation, paragraph, style. Inspect a flowchart/vector via shape, including canvas items and connector endpoints. For extended chart settings read chart_schema, inspect scope.chart_properties such as {"group:1":["GapWidth"]}. For detailed style use scope.style_index=0 for shape or 1-based canvas item. scope: area main/header/footer/story/shape/page; section, type (header 1 primary/2 first/3 even), chain, index, table, cell (1-based); start/end are absolute offsets within that story. count<=200. For merged tables use cell (physical cells with innerStart/innerEnd excluding the cell mark). Paragraphs include borderTop/borderBottom. Re-inspect after every edit. No OLE activation."""
     return native("pagepilot_objects",dict(document=document,kind=kind,scope=scope or {},start=start,count=count))
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 def pagepilot_object_edit(document: str, handle: str, operation: str = "set", properties: dict = None, parameters: dict = None) -> dict:
-    """document MUST be the exact document.path from pagepilot_context. Edit an inspected live object. Read pagepilot_objects(kind=schema) first. set uses sparse exact Word property paths; text requires parameters.text and a range avoiding fields and inline objects. Drawing: vector_style(index?,style), align(mode), distribute(mode), group, ungroup(index?), smartart_text(index,old,text). For align/distribute/group use parameters.indices for canvas children OR parameters.handles for additional body shapes. Refresh handles each edit. Other operations: delete, update, unlink, build_up, linearize, equation_text(text), split_cell(rows,columns), merge_cell(other_handle), tab_add(position,alignment,leader), tab_clear, dropdown_add(text,value), dropdown_delete/select(index), convert_inline/float, replace_image(path; inline or floating picture), series_set(index,name,values,categories), series_delete(index), row_add/column_add(before=1-based insertion index or omit to append; table handle), autofit(behavior 0 fixed/1 content/2 window; table), columns_set(count 1..12; section). row/column/border enumerate using scope.table, optional scope.cell for cell borders. Rejects stale handles before writing. Backup and undo; check returned status (completed/not_applied/recovery_required), not merely transport success."""
+    """document MUST be the exact document.path from pagepilot_context. Edit an inspected live object. Read pagepilot_objects(kind=schema) first. set uses sparse exact Word property paths; text requires parameters.text and a range avoiding fields and inline objects. Drawing: vector_style(index?,style), align(mode), distribute(mode), group, ungroup(index?), smartart_text(index,old,text). For align/distribute/group use parameters.indices for canvas children OR parameters.handles for additional body shapes. Refresh handles each edit. Other operations: delete, update, unlink, build_up, linearize, equation_text(text), split_cell(rows,columns), merge_cell(other_handle), tab_add(position,alignment,leader), tab_clear, dropdown_add(text,value), dropdown_delete/select(index), convert_inline/float, replace_image(path; inline or floating picture), chart_format(title?,chart_style?,legend_position?,x_axis?,y_axis?,secondary_y_axis?,data_labels?,label_format?,percentage?,series?,properties?), axis objects use {title,min,max,gridlines,major_unit,number_format}, series_style(index,fill_color?,line_color?,data_labels?,label_format?,percentage?), series_set(index,name,values,categories) or series_set(categories,series=[{index,name,values}]) to batch same-size updates on charts created with Rust in this session, series_delete(index), row_add/column_add(before=1-based insertion index or omit to append; table handle), autofit(behavior 0 fixed/1 content/2 window; table), columns_set(count 1..12; section). row/column/border enumerate using scope.table, optional scope.cell for cell borders. Rejects stale handles before writing. Backup and undo; check returned status (completed/not_applied/recovery_required), not merely transport success."""
     return checked_change("pagepilot_object_edit", locals())
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
 def pagepilot_object_create(document: str, kind: str, scope: dict, parameters: dict = None) -> dict:
-    """Create in an explicit story range (scope syntax from pagepilot_objects). Supply explicit start=end to insert. Never replace an entire story by omission. kind/parameters: field(text=code), bookmark(name), control(type 0 rich/1 plain/2 picture/3 combo/4 dropdown/5 building block/6 date/7 group/8 checkbox/9 repeating Word2013+; title,tag,text), footnote/endnote(text), toc(upper,lower), equation(text=linear formula), textbox/shape(type,left,top,width,height,text in points), picture(path), table(rows,columns; nested allowed), chart(type=column/line/bar/pie,title,categories=[str],series=[{name,values:[number]}]), smartart(layout=process/vertical/list/cycle/pyramid/hierarchy/organization,nodes=[strings or {text,level} in preorder]), flowchart(nodes=[short labels] OR mermaid="flowchart TD; A[First] --> B{Check}; B -->|Yes| C[OK]; B -->|No| D[Review]"; TD/TB/LR adjacent levels, bound arrows), vector(width,height,items=[{type,x,y,width,height,text?,style?}]; line/arrow use x2,y2; path/polyline use points. See schema.drawing for styles including gradients). Vector and flowchart require an exact body paragraph start and add a canvas paragraph, section_break(type 2 next/3 continuous/4 even/5 odd), page_break, style(name,type 1 paragraph/2 character/3 table/4 list). Inspect result and use returned status; backup applies."""
+    """Create in an explicit story range (scope syntax from pagepilot_objects). Supply explicit start=end to insert. Never replace an entire story by omission. kind/parameters: field(text=code), bookmark(name), control(type 0 rich/1 plain/2 picture/3 combo/4 dropdown/5 building block/6 date/7 group/8 checkbox/9 repeating Word2013+; title,tag,text), footnote/endnote(text), toc(upper,lower), equation(text=linear formula), textbox/shape(type,left,top,width,height,text in points), picture(path), table(rows,columns; nested allowed), chart(type=column/line/bar/pie/stacked_column/stacked_bar/doughnut/scatter/area/combo,title,categories=[str or numeric X for scatter],series=[{name,values:[number],fill_color?,line_color?}],x_axis?,y_axis?,secondary_y_axis?,legend_position?,data_labels?,label_format?,percentage?). Combo uses last series as secondary line. See schema.chart, smartart(layout=process/vertical/list/cycle/pyramid/hierarchy/organization,nodes=[strings or {text,level} in preorder]), flowchart(nodes=[short labels] OR mermaid="flowchart TD; A[First] --> B{Check}; B -->|Yes| C[OK]; B -->|No| D[Review]"; TD/TB/LR adjacent levels, bound arrows), vector(width,height,items=[{type,x,y,width,height,text?,style?}]; line/arrow use x2,y2; path/polyline use points. See schema.drawing for styles including gradients). Vector and flowchart require an exact body paragraph start and add a canvas paragraph, section_break(type 2 next/3 continuous/4 even/5 odd), page_break, style(name,type 1 paragraph/2 character/3 table/4 list). Inspect result and use returned status; backup applies."""
     return checked_change("pagepilot_object_create", locals())
 
 
@@ -497,7 +512,43 @@ def approval_changes(before, after):
     return changed
 
 
-def review(name, args, doc):
+def preflight_host(action, **kwargs):
+    """Only for host calls BEFORE dispatch. Never classify a lost write as safe to replay."""
+    try:
+        reply = host(action, **kwargs)
+        if not isinstance(reply, dict):
+            raise ValueError("Missing host response")
+        if action in ("binding", "fingerprint"):
+            doc = reply["document"]
+            if doc is not None and (not isinstance(doc, dict) or not doc.get("path") or
+                                    (action == "fingerprint" and approval_changes(doc, doc))):
+                raise ValueError("Invalid document snapshot")
+        elif action == "approve" and type(reply.get("approved")) is not bool:
+            raise ValueError("Invalid approval response")
+        return reply
+    except (RuntimeError, OSError, EOFError, ValueError, KeyError) as exc:
+        event("approval.unavailable", action)
+        raise ToolError("[PP_NO_COMMIT] WORD_PREFLIGHT") from exc
+
+
+def review(name, args, doc, automatic=False, auto_check=False):
+    guarded = name in _COMPOSE or name in {"pagepilot_object_edit", "pagepilot_object_create"}
+    combined = automatic and auto_check and guarded and doc
+    if combined:
+        if args.get("document",doc["path"]) != doc["path"]:
+            raise ToolError("[PP_NO_COMMIT] WORD_CHANGED")
+        stamp = dict(doc,automaticGuard=True)
+        decision = preflight_host("approve", name=name, arguments=json.dumps(args,ensure_ascii=False),
+                                  automaticDocument=doc["id"], autoCheck=stamp)
+        if decision.get("changed"):
+            raise ToolError("[PP_NO_COMMIT] WORD_CHANGED")
+        preview = decision.get("preview")
+        if isinstance(preview,dict) and preview.get("status") == "not_applied":
+            raise ToolError("[PP_NO_COMMIT] WORD_"+batch_failure(preview))
+        if preview is not None or decision["approved"] is not True or decision.get("guardedApply") is not True:
+            raise ToolError("[PP_NO_COMMIT] WORD_PREFLIGHT")
+        event("approval.review", f"{name} preflight=combined verification=at_apply")
+        return stamp
     if name == "word_live_replace_text":
         from word_document_server.utils.text_safety import reject_control_chars
         find = args.get("find_text", "")
@@ -522,6 +573,8 @@ def review(name, args, doc):
             preview = compose(name, args, doc)
         except (RuntimeError, OSError, ValueError) as exc:
             raise ToolError("[PP_NO_COMMIT] WORD_PREFLIGHT") from exc
+        if not isinstance(preview, dict) or preview.get("status") not in ("ready", "not_applied"):
+            raise ToolError("[PP_NO_COMMIT] WORD_PREFLIGHT")
         if preview.get("status") != "ready":
             raise ToolError("[PP_NO_COMMIT] WORD_" + batch_failure(preview))
     if name in CHECKS:
@@ -529,22 +582,36 @@ def review(name, args, doc):
             raise ToolError("[PP_NO_COMMIT] WORD_CHANGED")
         try:
             preview = native(CHECKS[name], args)
-        except RuntimeError as exc:
+        except (RuntimeError, OSError, EOFError, ValueError) as exc:
             # Only this dedicated preflight is known to be side effect free.
             raise ToolError("[PP_NO_COMMIT] WORD_PREFLIGHT") from exc
+        if not isinstance(preview, dict) or preview.get("status") not in ("ready", "not_applied"):
+            raise ToolError("[PP_NO_COMMIT] WORD_PREFLIGHT")
         if preview.get("status") != "ready":
             raise ToolError("[PP_NO_COMMIT] WORD_" + batch_failure(preview))
     start = time.monotonic()
-    allowed = host("approve", name=name, arguments=json.dumps(args, ensure_ascii=False))["approved"]
+    # Preparing a large merge takes time. A revoked grant must never turn
+    # an unattended merge into a modal prompt in a different document.
+    # These selection-independent writers validate the original snapshot
+    # inside the Word STA directly before dispatch. Require an explicit host
+    # handshake. Manual approvals and older hosts keep the intervening read.
+    binding = {"automaticDocument": doc["id"]} if automatic and doc and (guarded or name == "merge_documents") else {}
+    decision = preflight_host("approve", name=name, arguments=json.dumps(args, ensure_ascii=False), **binding)
+    if decision.get("changed"):
+        raise ToolError("[PP_NO_COMMIT] WORD_CHANGED")
+    allowed = decision["approved"]
     wait_ms = (time.monotonic() - start) * 1000
     if not allowed:
         event("approval.denied", f"{name} wait_ms={wait_ms:.1f}")
         raise ToolError("[PP_NO_COMMIT] WORD_DENIED")
-    current = host("fingerprint")["document"]
+    if binding and guarded and decision.get("guardedApply") is True:
+        event("approval.review", f"{name} wait_ms={wait_ms:.1f} verification=at_apply")
+        return dict(doc, automaticGuard=True)
+    current = preflight_host("fingerprint")["document"]
     changed = approval_changes(doc, current)
     # The upstream replace tool always starts from doc.Content.Duplicate.
     # All other upstream tools retain strict selection checks.
-    independent = name in CHECKS or name in _COMPOSE or name == "word_live_replace_text"
+    independent = name in CHECKS or name in _COMPOSE or name in ("word_live_replace_text","merge_documents")
     accepted = not changed or (changed == {"selection"} and independent)
     event("approval.review", f"{name} wait_ms={wait_ms:.1f} changed={','.join(sorted(changed)) or 'none'} accepted={accepted}")
     if not accepted:
@@ -606,20 +673,26 @@ class Approval(Middleware):
                     args.pop(key)
             context.message.arguments = args
             # Always authenticate the live host, including read-only file tools.
-            before = host("binding") if is_read_only(tool) else host("fingerprint")
-            doc = before.get("document")
+            readonly = is_read_only(tool)
+            before = preflight_host("binding") if readonly else preflight_host("fingerprint", guardedTool=name)
+            doc = before["document"]
             live = name.startswith("word_live_") or name == "word_screen_capture"
             if live and "filename" in tool.parameters.get("properties", {}) and doc:
-                if not args.get("filename"):
+                # Upstream accepts a bare document name. Bind it to the exact
+                # active path, never replace a different directory or path.
+                filename = args.get("filename")
+                if not filename or (isinstance(filename, str) and
+                        os.path.normcase(filename) == os.path.normcase(os.path.basename(doc["path"]))):
                     args["filename"] = doc["path"]
                     context.message.arguments = args
-            if live and doc and args.get("filename") and os.path.normcase(os.path.normpath(args["filename"])) != os.path.normcase(os.path.normpath(doc["path"])):
+            if live and doc and args.get("filename") and (not isinstance(args["filename"], str) or
+                    os.path.normcase(os.path.normpath(args["filename"])) != os.path.normcase(os.path.normpath(doc["path"]))):
                 if not is_read_only(tool):
+                    event("approval.mismatch", name+" filename")
                     raise ToolError("[PP_NO_COMMIT] WORD_CHANGED")
                 raise RuntimeError("The requested document is not the bound active document; activate it and read context first.")
             if name in ("word_live_reply_to_comment","word_live_resolve_comment") and host("capabilities")["majorVersion"]<15:
                 raise RuntimeError("This tool requires Word 2013+; use legacy add/get/delete comment tools in Word 2010.")
-            readonly = is_read_only(tool)
             if not readonly:
                 if live and not doc:
                     raise ToolError("[PP_NO_COMMIT] WORD_CHANGED")
@@ -636,13 +709,15 @@ class Approval(Middleware):
                         plan = await asyncio.to_thread(docx_merge.prepare, args, doc)
                     except docx_literals.Rejected as exc:
                         raise ToolError("[PP_NO_COMMIT] WORD_" + str(exc)) from exc
-                approved = review(name, args, doc)
+                approved = review(name, args, doc, before.get("automatic") is True, before.get("autoCheck") is True)
                 if name in _COMPOSE or name == "merge_documents":
                     from fastmcp.tools.base import ToolResult
                     from mcp.types import TextContent
                     if name == "merge_documents":
                         try:
                             receipt = await asyncio.to_thread(plan.commit)
+                            if os.environ.get('PAGEPILOT_WORD_PERF')=='1':
+                                event('merge.phase',json.dumps(plan.timings,separators=(',',':')))
                         except docx_literals.Rejected as exc:
                             raise ToolError("[PP_NO_COMMIT] WORD_" + str(exc)) from exc
                     else:

@@ -337,6 +337,8 @@ const pagepilotAgentTools = (() => {
         // an empty string which the pinned SDK parses as {raw:""}.
         if (name === 'pagepilot_capabilities') args = {};
         if (name === 'pagepilot_context'){
+          if(args.raw===''&&Object.keys(args).length===1)args={};
+          args=Object.fromEntries(Object.entries(args).filter(([,v])=>v!=null));
           // Some models pass the document hint from adjacent Word tools.
           // Only remove a redundant hint for the bound document, never redirect.
           if(Object.hasOwn(args,'document')){
@@ -556,6 +558,7 @@ const pagepilotAgentTools = (() => {
         next: end < note.text.length ? end : null, inserted: note.inserted };
     }
     const local = {};
+    const discoveryText = new Map();
     const add = (name, description, shape, execute) => {
       local[name] = { description, inputSchema: z.object(shape), execute: async (args, options) => {
         signal.throwIfAborted();
@@ -570,9 +573,11 @@ const pagepilotAgentTools = (() => {
         }
       } };
     };
-    add('agent_tools', 'Search all tools by exact name or English keyword (e.g. workspace_excel_edit, word_live, table). Matching tools are enabled on the NEXT step. Use for tools absent here.',
-      { query: z.string().min(1).max(140), offset: z.number().int().nonnegative().optional() }, ({ query, offset = 0 }) => {
-        const q = query.toLowerCase().trim();
+    add('agent_tools', 'Find tools by EN/ZH intent, exact name, parameter or error. Enabled next step. Query a returned @ref for detail. Page tools with offset=next or guides with guide_offset=guides.next. guide_limit requests 1-5 summaries.',
+      { query: z.string().min(1).max(140), offset: z.number().int().nonnegative().optional(),
+        guide_offset:z.number().int().nonnegative().optional(),guide_limit:z.number().int().min(1).max(5).optional() },
+      async ({ query, offset = 0, guide_offset, guide_limit }) => {
+        const q = query.normalize("NFKC").toLowerCase().trim();
         // A managed MCP server may become ready after this turn was sent.
         // Install exactly the same scoped wrappers as the initial catalog.
         if(run.currentTools){
@@ -585,13 +590,52 @@ const pagepilotAgentTools = (() => {
           }
         }
         if(light){light=false;previous=null;}
-        const exact=originals.find(n=>label(n)===q||n===q);
-        const matches = exact?[exact]:[...originals,...Object.keys(local)].filter(n => n.toLowerCase().includes(q) || ((tools[n]||local[n]).description || '').toLowerCase().includes(q))
-          .sort((a, b) => Number(label(b) === q) - Number(label(a) === q) || Number(b.includes(q)) - Number(a.includes(q)));
-        const page = matches.slice(offset, offset + (exact?1:5));
-        for (const name of page.reverse()) { requested.delete(name); requested.add(name); }
-        return { matches: page.reverse(), total: matches.length, offset, guidance: page.length?
-          'Use a matching tool directly next. Do not repeat this search.': 'No match. Avoid guessing names. Use available tools or report the gap.' };
+        const available=[...originals,...Object.keys(local)].filter(n=>hasVision||![word+'pagepilot_view',files+'workspace_view'].includes(n));
+        const exact=available.find(n=>n.toLowerCase()===q)||available.find(n=>label(n).toLowerCase()===q);
+        const address=q.startsWith('@');
+        const managed=new Map(available.filter(n=>n.startsWith(word)||n.startsWith(files)||Object.hasOwn(local,n)).map(n=>[label(n),n]));
+        let result;
+        try {
+          if(q)result=await globalThis.window?.pagepilotFiles?.guide?.({
+            query:exact&&managed.get(label(exact))===exact?label(exact):q,
+            available:[...managed.keys()],offset:guide_offset??0,limit:guide_limit??(exact?1:3)
+          });
+        } catch { /* Keep native tool discovery usable without the optional guide. */ }
+        const {related:ranked=[],...guides}=result||{};
+        const related=ranked.map(t=>managed.get(t)).filter(Boolean);
+        // The cards are excerpts. Keep every result pageable and expose a
+        // single direct lookup for examples instead of guessing synonyms.
+        if(guides.items&&guide_limit===undefined&&guide_offset===undefined&&!address){
+          guides.items=guides.items.map((item,i)=>i&&item.ref?{topic:item.topic,ref:item.ref}:item);
+        }
+        const found = exact?[exact]:!q||address?[]:available.filter(n=>{
+          if(n.toLowerCase().includes(q))return true;
+          const desc=(tools[n]||local[n]).description||'';
+          let existing=discoveryText.get(n);
+          if(!existing||existing.raw!==desc){
+            existing={raw:desc,lower:desc.toLowerCase()};discoveryText.set(n,existing);
+          }
+          return existing.lower.includes(q);
+        }).sort((a,b)=>Number(b.includes(q))-Number(a.includes(q)));
+        const identifier=/^(pagepilot_|word_live_|workspace_|mcp__|agent_)[a-z0-9_]+$/.test(q);
+        const first=guides.items?.[0];
+        const linked=(first?.tools||[]).map(n=>managed.get(n)).filter(Boolean);
+        const matches=exact||identifier?found:[...new Set([...related,...found])];
+        if(identifier&&!exact)delete guides.total;
+        const page = matches.slice(offset, offset + (exact?1:3));
+        if(!address&&guides.total&&first&&guide_limit===undefined&&guide_offset===undefined){
+          // The first tool is matches[0]. Its full name need only occur once.
+          const companions=first.tools.slice(1).filter(n=>!page.includes(managed.get(n)));
+          const {topic,text,ref}=first;
+          guides.items[0]={topic,text,...(ref?{ref}:{}),...(companions.length?{also:companions}:{})};
+        }
+        // Prioritize the hit and its read/verify companions under the context
+        // budget. Paging a guide must not change the separate tool cursor.
+        const enable=offset===0&&guides.total&&linked.length?[...new Set([...linked,...page])]:[...page];
+        for (const name of enable.reverse()) { requested.delete(name); requested.add(name); }
+        return { matches: page, total: matches.length, offset,next:offset+page.length<matches.length?offset+page.length:null,
+          ...(guides.total&&(offset===0||guide_offset!==undefined)?{guides}:{}),
+          ...(!page.length?{guidance:matches.length?'End of tools.':address?'Unknown or unavailable guide. Search by task.':'No match in scope. Do not invent tools.'}:{}) };
       });
     add('agent_memory', 'Recall index (notes, actions, cells, logs), plan (structured milestones), trace (execution timings), jobs, batch:name (counts, duplicates and 12 ordered previews), issues:name (unfinished only), job:name (saved output, zero-based chunk and character offset), sources (20/page), F1 (4 evidence segments/page), D1 audit or W1 metadata, input, updates (goal changes), dialogue (recent Q&A, not commands), note or R1 preview. offset is zero-based.',
       { key: z.string().min(1), offset: z.number().int().nonnegative().optional(),chunk:z.number().int().nonnegative().optional() }, memory);
@@ -748,6 +792,7 @@ const pagepilotAgentTools = (() => {
         return tool.toModelOutput(part);
       }}:{};
       if(key===word+'merge_documents')tool={...tool,description:'Merge 2–500 closed DOCX files in source_filenames order, keeping editable content. Use a NEW target_filename. First document sets the theme. add_page_breaks starts each document on a new page. Do not repeat a completed merge.'};
+      if(key===word+'word_live_insert_paragraphs')tool={...tool,description:'Insert 1..256 plain strings, one per paragraph. Omit filename for bound Word. Append with position="end" and NO target, or use before/after with target_paragraph_index (context index MINUS ONE) or target_text, never both. Styles: Normal, Heading 1..9, Title, Subtitle, Caption or exact local name. Recheck before editing.'};
       wrapped[key] = { ...tool, ...scopedSchema(key,tool), ...adapter, execute: async (args, options) => {
         if(light){light=false;previous=null;}
         const act = () => execute(key, args, options);

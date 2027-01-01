@@ -1,0 +1,92 @@
+# Each pair is independently scored against the first tool of each result.
+# Primary acceptable tool(s) | natural EN request | natural ZH request
+pagepilot_context|read the active document in Word|读取当前文档的正文内容
+pagepilot_selection|what text is selected right now|看看我选中的内容
+pagepilot_view|take a screenshot of the visible pane|看一下当前画面的右上角
+pagepilot_read_embedded|read an embedded PDF behind an OLE icon|读取Word中嵌入的附件内容
+word_live_get_page_text|show text on pages 5 to 8 in Word|读取Word指定页码的文字
+word_live_find_text|find an exact phrase in the open document|在正文查找文字并区分大小写
+word_live_insert_paragraphs|append a block of paragraphs at the end|在末尾连续插入段落
+word_live_insert_paragraphs|insert a paragraph before the heading|指定段落之前插入一段话
+word_live_insert_paragraphs|batch insert lines with one undo|多段合并成一次撤销
+pagepilot_text_layout|set hanging indent and paragraph spacing|设置悬挂缩进和段后间距
+pagepilot_text_layout|use double line spacing and keep with next|双倍行距并与下段同页
+pagepilot_text_layout|adjust letter spacing without changing font size|调整字距保留原字号
+word_live_get_paragraph_format|inspect different font runs|只检查这部分的字体分段
+pagepilot_replace_batch|correct several typos in different paragraphs|一起改多处错别字
+word_live_replace_text|single tracked replacement in Word|保留修订替换一个词
+word_live_list_revisions|inspect existing tracked changes|列出当前修订
+word_live_get_comments|read the review comments|读一下批注内容
+word_live_reply_to_comment|reply to an existing comment|回复批注里的问题
+word_live_save|save the changes to this Word document|保存本次对Word文档的修改
+pagepilot_export_pdf|export my current document as PDF|将当前文档导出PDF
+merge_documents|combine twelve closed docx files in order|按文件顺序合并12个文档
+merge_documents|merge documents and generate a table of contents|合并文档并创建目录
+workspace_list workspace_read|assemble mixed formats into a report|异构文档混合合编
+pagepilot_header_lines|identify a horizontal line in the header|检查页眉横线在哪
+pagepilot_remove_header_lines|remove a footer border|删除页脚的横线
+pagepilot_set_navigation|display outline in the sidebar without editing|只显示导航大纲
+pagepilot_apply_hierarchy|apply multi-level heading numbering|给各级标题添加多级编号
+pagepilot_object_create|insert a native TOC|插入原生目录
+pagepilot_object_edit|update the existing table of contents|刷新文档已有目录
+pagepilot_insert_caption|add a numbered caption under a figure|在图下插入带编号的题注
+word_live_list_cross_reference_items word_live_insert_cross_reference|insert cross references to captions|给表格题注插入交叉引用
+pagepilot_object_create|create an editable stacked column chart|创建堆积柱状图
+pagepilot_object_create|new doughnut chart|做一张环形图
+pagepilot_object_create|plot a numerical scatter chart|用数值横坐标画散点图
+pagepilot_object_create|make a column line combo with two axes|生成柱折双轴组合图
+pagepilot_object_edit|change just the second point color|给单个数据点改颜色
+pagepilot_object_edit|change the y axis limits and title|修改纵轴标题和上下限
+pagepilot_object_edit|display percentage data labels|饼图的数据标签显示百分比
+pagepilot_object_edit|update two chart series in one request|一次修改多个系列数据
+pagepilot_object_edit|set the legend position to bottom|图例移到底部
+pagepilot_objects|list objects without editable handles|只读列举对象句柄
+pagepilot_object_create pagepilot_objects|draw a flowchart from Mermaid|用流程图表示审批分支
+pagepilot_object_create pagepilot_objects|generate a SmartArt organization chart|插入组织结构图
+pagepilot_object_edit|align and distribute shapes|多个形状等间距对齐
+pagepilot_object_create|insert a native equation|插入一条数学公式
+pagepilot_object_edit|replace an existing picture|替换已有图片
+word_live_add_table|add a new rectangular table|新建表格并写入数据
+pagepilot_table_layout|three line table and repeated headers|三线表跨页重复标题行
+pagepilot_table_layout|sum the numbers above in a Word table|在Word表格里把上方求和
+pagepilot_object_edit|split a merged cell into two cells|拆分单元格为两列
+workspace_list|browse files in a zip archive|列出压缩包内的文件
+workspace_find|locate files by name recursively|按文件名递归找文件
+workspace_grep|search inside all the PDF and Word documents|在所有文件中检索正文关键词
+workspace_search|find whole word occurrences in one file|在单文件内查找整词
+workspace_outline|list source code symbols|列出代码大纲和符号
+workspace_read_batch|read sections from multiple files at once|同时批读多份文件的片段
+workspace_view|inspect a video frame at 45 seconds|视频定点取帧
+workspace_view|make a contact sheet from a video|获取视频抽帧概览
+workspace_read|OCR embedded images in a slide deck|识别PPT里内嵌图片的文字
+agent_batch|extract the text layer of PDFs verbatim|PDF按原文字层逐字转写
+agent_batch|run offline OCR without model review|纯本地识别不用模型复核
+agent_batch workspace_view|review uncertain scans and crop low confidence regions|扫描件置信度低的区域如何复核
+workspace_read|unlock a password protected PDF|加密PDF怎样解锁
+agent_memory|report progress from the task trace|查看目前执行进度和耗时
+agent_plan|set a plan with dependencies|设置带依赖关系的任务计划
+agent_note|store a draft chapter as a note|保存章节作为笔记
+agent_insert|insert my saved chapters into Word|把已存章节插入Word
+agent_publish|publish notes as a new DOCX report|发布文稿为新文档
+agent_batch|repair failed rows without rerunning the batch|只重试批次中失败项
+workspace_excel_read|preview a cell range in an xlsx workbook|预览Excel里的指定单元格
+workspace_excel_info|check which Excel functions are installed|Excel函数兼容性检测
+workspace_analyze|analyze csv offline with no Excel|无需Excel离线分析CSV
+workspace_analyze|distinct count in a static cross tab|交叉汇总时去重计数
+workspace_excel_edit|create native pivot tables|创建原生数据透视表
+workspace_excel_edit|bind a PivotChart to a PivotTable|创建和透视表关联的透视图
+workspace_excel_edit|refresh a pivot after adding new rows|新增行之后刷新透视表
+workspace_excel_edit|change the pivot report filter to multiple items|更改透视筛选为多选
+workspace_excel_edit|deduplicate records and join using lookup|去重并关联另一个工作表
+workspace_excel_edit|import ranges from an xlsm file|导入宏工作簿的数据
+workspace_excel_edit|fill a formula down the column|把公式下拉填充到最后一行
+workspace_excel_edit|calculate Pearson correlation for paired observations|计算两列的皮尔逊相关系数
+workspace_excel_edit|show median and quartiles for numeric columns|描述统计和四分位数
+workspace_excel_edit|add a radar chart on the worksheet|创建Excel雷达图
+pagepilot_context|[PP_NO_COMMIT] WORD_CHANGED|WORD_CHANGED 文档版本变化
+pagepilot_objects|[PP_NO_COMMIT] WORD_OBJECT_INVALID|图表操作报 OBJECT_INVALID
+pagepilot_objects|WORD_STALE_HANDLE after a series edit|编辑后句柄失效怎么恢复
+pagepilot_context|[PP_NO_COMMIT] WORD_AMBIGUOUS@3|第3条校对匹配不唯一
+merge_documents|[PP_NO_COMMIT] WORD_FILE_BUSY|合并源文档被占用
+agent_memory|PP_UNCONFIRMED after an Excel write|写入结果未确认要重试吗
+workspace_excel_read|formula circular reference rejected|如何检查公式循环引用

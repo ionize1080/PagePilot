@@ -99,8 +99,8 @@ def entries(path):
                         ok=not (v.is_dir() or v.flag_bits&1 or stat.S_ISLNK(v.external_attr>>16))
                         if v.file_size>max(1,v.compress_size)*1000:
                             raise ValueError('压缩包成员的压缩比过高。')
-                        def load(n):
-                            with z.open(v) as f:
+                        def load(n,entry=v):
+                            with z.open(entry) as f:
                                 data=f.read(n+1)
                             if len(data)!=n:
                                 raise ValueError('压缩包成员大小不一致。')

@@ -4,10 +4,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
-cache=$repo/.temp/media
-dest=$repo/dist/Media
+stage=$repo
+if [[ -n "${1:-}" ]]; then stage=$(wslpath -u "$1")
+elif [[ -f "$repo/.pagepilot-build-root" ]]; then stage=$(wslpath -u "$(tr -d '\r\n' < "$repo/.pagepilot-build-root")")
+fi
+cache=$stage/.temp/media
+dest=$stage/dist/Media
 mkdir -p "$cache" "$dest"
-build=$(mktemp -d /tmp/pagepilot-media-XXXXXXXX)
+scratch=/tmp
+if [[ "$stage" != "$repo" ]]; then scratch="$cache"; fi
+build=$(mktemp -d "$scratch/pagepilot-media-XXXXXXXX")
 echo "Isolated build: $build"
 fetch(){
   local hash=$1 url=$2 file="$cache/$3"

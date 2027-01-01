@@ -5,6 +5,8 @@
 //! - `--serve`: persistent NDJSON stdio daemon (eliminates subprocess cold-start latency)
 //! - default one-shot mode: single JSON request from stdin -> JSON response to stdout
 
+mod chart;
+mod guide;
 mod json;
 mod outline;
 mod scanner;
@@ -17,7 +19,7 @@ use std::path::Path;
 use json::{obj, Value};
 use text::{DecodeError, GrepTarget};
 
-const VERSION: &str = "0.6.2";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn handle_request(req: &Value) -> Value {
     let op = match req.get("op").and_then(Value::as_str) {
@@ -35,6 +37,7 @@ fn handle_request(req: &Value) -> Value {
                 Value::Array(vec![
                     Value::Str("read_text".to_string()),
                     Value::Str("search_text".to_string()),
+                    Value::Str("search_units".to_string()),
                     Value::Str("grep_files".to_string()),
                     Value::Str("outline_text".to_string()),
                     Value::Str("scan_dir".to_string()),
@@ -64,6 +67,10 @@ fn handle_request(req: &Value) -> Value {
                 Err(DecodeError::Io(e)) => err_val(&e),
             }
         }
+        "search_units" => match text::segments::search(args) {
+            Some(result) => ok_val(result),
+            None => fallback_val("invalid_segment"),
+        },
         "search_text" => {
             let path = match args.get("path").and_then(Value::as_str) {
                 Some(p) => Path::new(p),
@@ -93,6 +100,10 @@ fn handle_request(req: &Value) -> Value {
                 .unwrap_or(100 * 1024 * 1024) as u64;
             match text::search_text_file(
                 path,
+                args.get("workspace_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                args.get("revision").and_then(Value::as_str).unwrap_or(""),
                 query,
                 start,
                 scan_units,
@@ -170,6 +181,9 @@ fn handle_request(req: &Value) -> Value {
                 .unwrap_or(100 * 1024 * 1024) as u64;
             ok_val(text::grep_files(
                 &targets,
+                args.get("workspace_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
                 query,
                 max_hits,
                 max_per_file,
@@ -251,6 +265,33 @@ fn err_val(message: &str) -> Value {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--chart-parts") {
+        // Narrow, bounded pipe from Word. No filesystem commands, filenames,
+        // workbook expressions, or caller-supplied XML in this mode.
+        let mut input = String::new();
+        if io::stdin()
+            .take(1024 * 1024 + 1)
+            .read_to_string(&mut input)
+            .is_ok()
+            && input.len() <= 1024 * 1024
+        {
+            if let Some(parts) = json::parse(&input)
+                .ok()
+                .and_then(|data| chart::render(&data))
+            {
+                println!("{}", parts.to_json_string());
+                return;
+            }
+        }
+        std::process::exit(2);
+    }
+    if args.get(1).map(String::as_str) == Some("--build-guide") {
+        return guide::build(io::stdin().lock(), io::stdout().lock()).expect("invalid guide");
+    }
+    if args.get(1).map(String::as_str) == Some("--guide-serve") {
+        // Separate protocol: no general filesystem operations.
+        return guide::serve(Path::new(&args[2])).expect("guide unavailable");
+    }
     if args.iter().any(|a| a == "--version" || a == "--health") {
         let resp = handle_request(&obj(vec![("op", Value::Str("health".to_string()))]));
         println!("{}", resp.to_json_string());

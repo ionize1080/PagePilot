@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework><UseWindowsForms>true</UseWindowsForms>
     <LangVersion>latest</LangVersion><AssemblyName>PagePilot</AssemblyName>
-    <Version>0.6.2</Version><GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Version>0.6.6</Version><GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Platforms>AnyCPU</Platforms>
   </PropertyGroup>
   <ItemGroup>
@@ -13,5 +13,6 @@
     <Reference Include="System.Xml.Linq"/><Reference Include="System.IO.Compression"/><Reference Include="System.Net.Http"/><Reference Include="Microsoft.CSharp"/><Reference Include="System.Web.Extensions"/>
     <Reference Include="WindowsBase"/><Reference Include="PresentationCore"/><Reference Include="PresentationFramework"/><Reference Include="System.Xaml"/><Reference Include="WindowsFormsIntegration"/>
     <EmbeddedResource Include="Views\*.xaml" />
+    <EmbeddedResource Include="../bridge/office_properties.json" LogicalName="PagePilot.OfficeProperties" />
   </ItemGroup>
 </Project>

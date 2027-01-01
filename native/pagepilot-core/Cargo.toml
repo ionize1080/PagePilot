@@ -1,9 +1,14 @@
 [package]
 name = "pagepilot-core"
-version = "0.6.2"
+version = "0.6.6"
 edition = "2021"
 description = "High-performance zero-dependency native accelerator for PagePilot workspace scanning, code/text reading, search, grep, and symbol outlining."
 license = "GPL-3.0-only"
+
+[lib]
+name = "pagepilot_snapshot"
+path = "src/snapshot.rs"
+crate-type = ["cdylib"]
 
 [profile.release]
 opt-level = 3

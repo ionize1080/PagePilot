@@ -1,0 +1,31 @@
+# Fresh probes authored after freezing the v0.6.6 index. Do not use to tune this release.
+pagepilot_context|what does the open Word file say around paragraph twelve|帮我读读当前文档第十二段前后的文字
+pagepilot_selection|quote the highlighted selection back to me|原样显示现在选中的文字
+word_live_insert_paragraphs|put the next two paragraphs at the very end in one go|请把后两段一并添到文末
+pagepilot_text_layout|hanging indent plus 18 pt exact leading|参考文献用悬挂缩进并固定行距十八磅
+word_live_get_comments|inspect reviewer comments before editing|改之前先看看审阅人的批注
+pagepilot_table_layout|repeat the first row of this table whenever it spills to a new page|表格换到下一页时能把首行再显示一次吗
+pagepilot_insert_caption|give this illustration a numbered caption underneath it|请在这幅插图下面配上自动编号的题注
+pagepilot_object_create|plot actuals as columns and target attainment as a line on a second axis|做个组合图用柱子表示销量折线表示达标率
+pagepilot_object_edit|move the existing chart legend beneath the plot|已有图例能放到图下面吗
+pagepilot_object_edit|the vertical axis should go from 20 to 80 in steps of 10|纵坐标从20到80每10一格
+pagepilot_object_edit|adjust the second series without recreating my chart|图不用重建只更新第二个系列的数值
+pagepilot_export_pdf|can I produce a PDF of the edits so far|能把目前已改好的内容输出为PDF吗
+merge_documents|combine chapters 01 through 12 into one docx in that sequence|按章号从小到大把十二份docx拼成一份
+workspace_list|show what is inside this archive before reading it|先列出压缩文件里面的内容
+workspace_find|which subfolders contain files named appendix|子文件夹里哪些文件的名字带有附件
+workspace_grep|find every source document that mentions the same purchase code|在多份材料正文里找同一个采购编号
+workspace_view|look at the movie at the two minute mark|截取视频两分钟处的画面
+workspace_read workspace_view|a digit on the scan is unclear can we zoom in and check|扫描页上一个数字看不清想局部放大核对
+workspace_read|this PDF asks me for a password|打开这份PDF提示要输口令
+agent_batch|OCR the stack of 80 scans entirely on my computer|80份扫描件全部用本地OCR处理
+agent_memory|which steps have already finished and how long did they take|进行到哪一步了之前各花了多久
+agent_publish|turn my chapter notes into a standalone report|将各章的笔记整理成一份独立报告
+workspace_excel_read|show the cached values and formulas of B8 through G20|读取工作簿B8到G20的值和公式
+workspace_excel_edit|group orders by vendor in a new PivotTable|按供应商汇总订单做一张透视表
+workspace_excel_edit|hide all the field buttons on the pivot chart|把透视图上面的字段按钮隐藏
+workspace_excel_edit|include the added rows in the pivot source and recalculate|透视表数据范围要包含新加的几行然后刷新
+workspace_excel_edit|match employee IDs from another sheet and reject duplicate keys|用另一张表的员工编号做关联并检查重复键
+workspace_analyze|offline distinct customers by region in a CSV|离线统计CSV里每个地区的不同客户数
+pagepilot_objects|WORD_STALE_HANDLE after changing the chart title|修改标题以后报了WORD_STALE_HANDLE
+agent_memory|what can I do safely after PP_UNCONFIRMED on a write|写入时碰到PP_UNCONFIRMED应当怎么恢复

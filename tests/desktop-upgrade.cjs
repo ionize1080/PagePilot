@@ -46,6 +46,7 @@ const log=s=>fs.appendFileSync(path.join(out,'test.log'),s+'\n');
 fs.writeFileSync(path.join(out,'test.log'),'');
 const injected=String.raw`
 ;window.desktopQA={go:()=>router.navigate({to:"/"}),tools:()=>Object.keys(mcpController.getAvailableTools()),
+  estimate:text=>estimateTokens(text,"qwen3.8-flash"),
   selected:()=>settingsStore.getState().getSettings().defaultChatModel,
   current:()=>pagepilotAgent.active.get(pagepilotWorkspaceSession())?.state,
   history:(id=pagepilotWorkspaceSession())=>getSession(id)};
@@ -122,6 +123,22 @@ async function send(s,mouse=false){
   await until(()=>js('!!'+qa+'?.getElementById("agent-run")&&desktopQA.tools().some(n=>n.endsWith("__workspace_grep"))'),'new MCP catalog',35000);
   assert.deepEqual(await js('desktopQA.selected()'),settings.defaultChatModel);
   assert.equal((await js('pagepilotFiles.context("fixture-session")')).workspace_id,id);
+  if(!live){
+    const guide=(offset)=>js('pagepilotFiles.guide('+JSON.stringify({query:'图表',available:['pagepilot_object_create','pagepilot_object_edit','pagepilot_objects'],offset,limit:1})+')');
+    const first=await guide(0);
+    assert.equal(first.items[0].topic,'图表');
+    assert.equal(first.next,1);
+    const second=await guide(first.next);
+    assert.equal(first.total,second.total);
+    assert.notEqual(first.items[0].topic,second.items[0].topic);
+    assert.deepEqual(first.related,second.related);
+    log('PASS isolated guide IPC, filtered ranking + pagination');
+    const estimates=await js('Promise.all('+JSON.stringify([
+      'Read the bound document. Append with position="end". Omit filename and both targets. Verify before saving.',
+      '读取绑定文档。用 position="end" 追加。省略 filename 和两个定位参数。保存前核对结果。'
+    ])+'.map(text=>desktopQA.estimate(text)))');
+    log('Desktop token estimates EN, ZH '+JSON.stringify(estimates));
+  }
   log('PASS prior model selection and existing workspace');
   await js("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='保存')?.click()");await wait(310);
   if(live){
@@ -140,6 +157,42 @@ async function send(s,mouse=false){
   assert.equal(await js(visible),true);
   await js(more+".click()");
   log('PASS general home, visible approval and reachable tools');
+  state.mode='sidebar';win.webContents.send('pagepilot:state',state);
+  const layout=()=>js(`(()=>{
+    const slot=document.querySelector('#pagepilot-toolbar-slot'),bar=slot.parentElement.parentElement;
+    const r=bar.getBoundingClientRect(),shadow=slot.querySelector('pagepilot-workspace').shadowRoot;
+    const boxes=[bar.querySelector('button:has(.tabler-icon-circle-plus)'),shadow.getElementById('trigger'),
+      shadow.getElementById('agent-run'),slot.querySelector('#pp-approval'),slot.querySelector('[aria-label=更多工具]'),
+      bar.querySelector('.ml-auto button')].map(b=>b.getBoundingClientRect());
+    return {width:innerWidth,height:r.height,overflow:bar.scrollWidth-bar.clientWidth,
+      controls:boxes.map(b=>[b.x-r.x,b.y-r.y,b.width,b.height])};
+  })()`);
+  for(const width of [320,360,400,480,540,600]){
+    win.setContentSize(width,760);
+    await until(async()=>Math.abs((await layout()).width-width)<=2,'toolbar resize '+width,5000);
+    await wait(100);
+    const baseline=await layout();
+    const fits=v=>v.overflow<=1&&v.controls.every(([x,y,w,h],i,a)=>w>=24&&h>=20&&
+      Math.abs(y+h/2-a[0][1]-a[0][3]/2)<3&&(!i||x>=a[i-1][0]+a[i-1][2]-1));
+    log('toolbar '+JSON.stringify(baseline));
+    assert(fits(baseline)&&baseline.height<=36,JSON.stringify(baseline));
+    await js('('+qa+')'+`.getElementById("badge").textContent="99+"`);
+    const badge=await layout();
+    assert.deepEqual(badge.controls,baseline.controls);
+    if([320,360,480].includes(width))await shot('toolbar-'+width,width);
+    await js(more+'.click()');await wait(80);
+    const expanded=await layout();
+    assert(fits(expanded)&&expanded.height>baseline.height,JSON.stringify(expanded));
+    assert.deepEqual(expanded.controls,baseline.controls);
+    assert.equal(await js(visible),true);
+    if(width===360)await shot('toolbar-more',width);
+    await js(more+'.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
+    assert.equal(await js(visible),false);
+    await js('('+qa+')'+`.getElementById("badge").textContent=""`);
+  }
+  state.mode='window';win.webContents.send('pagepilot:state',state);
+  await shot('restored',1080);
+  log('PASS single toolbar row at 320 through 600, stable badge, more and Escape');
   await send('请复核本季度的地区差额，整理一份汇总说明。');
   await until(()=>js('!!desktopQA.release'),'active tool call',25000);
   await send('现在做到哪了？');

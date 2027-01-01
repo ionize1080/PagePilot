@@ -68,6 +68,42 @@ async function concurrent(){
   assert.equal(s.dialogue[0].intent,'review');run.takeUpdates();assert.equal(s.goal,'G');assert.equal(steering.pinned(s),'');
   console.log('PASS live replies, mixed intent exact quote, no tools, isolated Q&A, malformed JSON and pre-write guard');
 }
+async function interruptThinking(){
+  let requests=0,aborts=0,questions=0;
+  const original=new AbortController();
+  const stream=model(async function*(input,o){
+    if(o.pagepilotDialogue){
+      const q=JSON.parse(input.at(-1).content[0].text).message.endsWith('?');
+      if(q)questions++;
+      yield {type:'text-delta',text:JSON.stringify(q?{intent:'question',answer:'未写入。'}:{intent:'change'})};
+      yield {type:'finish',finishReason:'stop'};return;
+    }
+    const run=agent.active.get('s');
+    if(++requests===1){
+      assert.notEqual(o.signal,original.signal);
+      yield {type:'reasoning-delta',text:'working'};
+      for(let i=0;i<7;i++){
+        run.submit('进度 '+i+'?');await run.settleInbox();
+        assert(!o.signal.aborted);
+      }
+      const blocked=new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('stale inference still running')),1500);
+        o.signal.addEventListener('abort',()=>{clearTimeout(timer);aborts++;reject(o.signal.reason);},{once:true});
+      });
+      run.submit('停止原稿，改写立项审批单');
+      await blocked;assert.fail('obsolete response');
+    }
+    assert(!o.signal.aborted&&!original.signal.aborted);
+    assert.match(JSON.stringify(input),/改写立项审批单/);
+    assert(!JSON.stringify(input).includes('进度 6'));
+    yield {type:'text-delta',text:'完成'};yield step(o,[],'stop');
+  });
+  const chunks=await collect(agent.stream(stream,messages,opts({},original.signal),config));
+  assert.equal(requests,2);assert.equal(aborts,1);assert.equal(questions,7);
+  assert.equal(saved().status,'done');assert.equal(saved().steps,1);
+  assert.equal(chunks.filter(e=>e.type==='finish').length,1);
+  console.log('PASS seven progress questions, abort obsolete inference only, apply new goal without replay');
+}
 async function decision(){
   const form={question:'哪一份？',reason:'只有用户知道。',options:['甲','乙']};
   for(const mode of ['option','input','skip','timeout','abort','superseded']){
@@ -100,4 +136,4 @@ async function decision(){
   }
   console.log('PASS once per task, timeout never chooses, free text, option, skip, supersession, abort and stale response');
 }
-(async()=>{await ordered();await concurrent();await decision();})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{await ordered();await concurrent();await interruptThinking();await decision();})().catch(e=>{console.error(e);process.exitCode=1;});

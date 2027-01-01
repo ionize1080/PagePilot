@@ -1,7 +1,8 @@
 //! High-performance text/code reader, line pager, literal/whole-word search,
 //! multi-file workspace grep, and fast CJK/code-aware token estimation.
 
-use std::collections::VecDeque;
+mod index;
+pub mod segments;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -339,6 +340,8 @@ fn extract_snippet(line: &str, match_byte: usize, query_chars: usize) -> (usize,
 
 pub fn search_text_file(
     path: &Path,
+    workspace: &str,
+    revision: &str,
     query: &str,
     start: usize,
     scan_units: usize,
@@ -347,23 +350,14 @@ pub fn search_text_file(
     whole_word: bool,
     max_bytes: u64,
 ) -> Result<Value, DecodeError> {
-    let (content, _enc) = decode_file(path, max_bytes)?;
+    let doc = index::load(path, workspace, revision, max_bytes)?;
     let query_lower = query.to_lowercase();
     let query_chars = query.chars().count();
     let mut hits = Vec::new();
-    let mut last = start.saturating_sub(1);
-    let mut following: Option<usize> = None;
-
-    for (idx_zero, (line_no, raw_line)) in LineUnits::new(&content).enumerate() {
+    let begin = start.saturating_sub(1);
+    let mut last = begin.saturating_add(scan_units).min(doc.units);
+    for (idx_zero, line_no, raw_line) in doc.candidates(begin, last, &query_lower, case_sensitive) {
         let index = idx_zero + 1;
-        if index < start {
-            continue;
-        }
-        if index >= start + scan_units || hits.len() >= limit {
-            following = Some(index);
-            break;
-        }
-        last = index;
         if let Some(byte_pos) =
             find_match_in_line(raw_line, query, &query_lower, case_sensitive, whole_word)
         {
@@ -374,10 +368,14 @@ pub fn search_text_file(
                 ("offset", Value::Int(offset as i64)),
                 ("snippet", Value::Str(snippet)),
             ]));
+            if hits.len() >= limit {
+                last = index;
+                break;
+            }
         }
     }
-
-    let scanned_units = if last >= start { last - start + 1 } else { 0 };
+    let following = (last < doc.units).then_some(last + 1);
+    let scanned_units = last.saturating_sub(begin);
     Ok(obj(vec![
         ("hits", Value::Array(hits)),
         ("scanned_units", Value::Int(scanned_units as i64)),
@@ -401,6 +399,7 @@ pub struct GrepTarget {
 
 pub fn grep_files(
     targets: &[GrepTarget],
+    workspace: &str,
     query: &str,
     max_hits: usize,
     max_per_file: usize,
@@ -423,8 +422,8 @@ pub fn grep_files(
             break;
         }
         let path = Path::new(&target.path);
-        let content = match decode_file(path, max_bytes) {
-            Ok((text, _)) => text,
+        let doc = match index::load(path, workspace, &target.revision, max_bytes) {
+            Ok(value) => value,
             Err(DecodeError::NonUtf8Fallback) => {
                 skipped_non_utf8.push(Value::Str(target.file_id.clone()));
                 continue;
@@ -436,14 +435,8 @@ pub fn grep_files(
         };
         files_searched += 1;
 
-        let mut lines = LineUnits::new(&content).enumerate();
-        let mut previous = VecDeque::with_capacity(context_lines);
         let mut file_hits = 0usize;
-        while let Some((i, (line_no, raw_line))) = lines.next() {
-            if file_hits >= max_per_file || hits.len() >= max_hits {
-                truncated = true;
-                break;
-            }
+        for (i, line_no, raw_line) in doc.candidates(0, doc.units, &query_lower, case_sensitive) {
             if let Some(byte_pos) =
                 find_match_in_line(raw_line, query, &query_lower, case_sensitive, whole_word)
             {
@@ -459,29 +452,29 @@ pub fn grep_files(
                     ("snippet", Value::Str(snippet)),
                 ];
                 if context_lines > 0 {
-                    let context = |(ln, s): (usize, &str)| {
+                    let context = |(_, ln, s): (usize, usize, &str)| {
                         Value::Str(format!(
                             "line {}: {}",
                             ln,
                             s.chars().take(200).collect::<String>().trim_end()
                         ))
                     };
-                    let ctx_before = previous.iter().copied().map(context).collect();
-                    let ctx_after = lines
-                        .clone()
-                        .take(context_lines)
-                        .map(|(_, pair)| context(pair))
+                    let ctx_before = doc
+                        .candidates(i.saturating_sub(context_lines), i, "", false)
+                        .map(context)
+                        .collect();
+                    let ctx_after = doc
+                        .candidates(i + 1, i + 1 + context_lines, "", false)
+                        .map(context)
                         .collect();
                     fields.push(("before", Value::Array(ctx_before)));
                     fields.push(("after", Value::Array(ctx_after)));
                 }
                 hits.push(obj(fields));
-            }
-            if context_lines > 0 {
-                if previous.len() == context_lines {
-                    previous.pop_front();
+                if file_hits >= max_per_file || hits.len() >= max_hits {
+                    truncated |= i + 1 < doc.units;
+                    break;
                 }
-                previous.push_back((line_no, raw_line));
             }
         }
         if file_hits > 0 {

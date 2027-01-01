@@ -12,7 +12,8 @@ function render(){document.documentElement.dataset.ppMode=state.mode;document.qu
 function applyState(value){
  if(value.revision!=null && value.revision<(state.revision||0))return;
  if(value.revision==null && !['window','sidebar'].includes(value.mode))return;
- state={...state,...(value.revision==null?{mode:value.mode}:value),...(busy?{automatic:state.automatic}:{})};
+ // A later host revision wins even when the toggle reply is still in flight.
+ state={...state,...(value.revision==null?{mode:value.mode}:value)};
  render();
 }
 ipc.on('pagepilot:state',(_,value)=>applyState(value));

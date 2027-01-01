@@ -64,6 +64,7 @@ const pagepilotSteering=(()=>{
         Object.assign(entry,{intent,answer,status:'answered'});
         if(change)run.endDecision?.('superseded');
         if(change)s.updates.push({id:entry.id,text:change,at:entry.at,time:entry.time,review:intent==='review'});
+        if(change&&intent!=='review')run.interruptThinking?.();
         settled.push(entry);
         notify();
         await persist();

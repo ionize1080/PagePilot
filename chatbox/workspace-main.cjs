@@ -51,29 +51,34 @@ function atomic(file, value) {
   finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
 function read(file, fallback) { return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : fallback; }
+const streamed = new Set('pdf docx docm dotx dotm pptx pptm ppsx ppsm potx potm xlsx xlsm xltx xltm mp4 mov m4v 3gp 3g2 mkv webm avi flv wmv asf mpeg mpg vob m2ts mxf ogv m2v ts mts'.split(' '));
 function preferences(folder) {
-  const { maxFileMB = 100, searchDepth = 3 } = read(path.join(folder, 'preferences.json'), {});
+  const data = read(path.join(folder, 'preferences.json'), {});
+  const { maxFileMB = 100, searchDepth = 3, maxStreamMB = data.maxFileMB ?? 4096 } = data;
+  if (!Number.isInteger(maxStreamMB) || maxStreamMB < 1 || maxStreamMB > 16384) throw Error('分段读取上限须为 1–16384 MB 的整数');
   if (!Number.isInteger(maxFileMB) || maxFileMB < 1 || maxFileMB > 1024) throw Error('文件大小上限须为 1–1024 MB 的整数');
   if (!Number.isInteger(searchDepth) || searchDepth < 1 || searchDepth > 12) throw Error('递归深度须为 1–12 层');
-  return { maxFileMB, searchDepth };
+  return { maxFileMB, maxStreamMB, searchDepth };
 }
 function savePreferences(folder, value) {
   value = { ...preferences(folder), ...value };
   if (!Number.isInteger(value?.maxFileMB) || value.maxFileMB < 1 || value.maxFileMB > 1024) throw Error('文件大小上限须为 1–1024 MB 的整数');
   if (!Number.isInteger(value.searchDepth) || value.searchDepth < 1 || value.searchDepth > 12) throw Error('递归深度须为 1–12 层');
-  atomic(path.join(folder, 'preferences.json'), { maxFileMB: value.maxFileMB, searchDepth: value.searchDepth });
+  if (!Number.isInteger(value.maxStreamMB) || value.maxStreamMB < 1 || value.maxStreamMB > 16384) throw Error('分段读取上限须为 1–16384 MB 的整数');
+  atomic(path.join(folder, 'preferences.json'), { maxFileMB:value.maxFileMB, maxStreamMB:value.maxStreamMB, searchDepth:value.searchDepth });
   return preferences(folder);
 }
 // Only small SQLite operations share a process. File parsers, Office, large
 // spills and publication keep their own timeouts and process isolation.
 // There is one in-flight request. A lost reply is never replayed by the pipe.
 class ResultPipe {
-  constructor(store,workspace,readOnly=false) {
+  constructor(store,workspace,readOnly=false,guide=false) {
     this.workspace=workspace;
-    const command=readOnly?[path.join(store.root,'bridge/workspace_files.py'),'--serve']:
+    const command=guide?['--guide-serve',path.join(store.root,'native/guide.ppi')]:readOnly?[path.join(store.root,'bridge/workspace_files.py'),'--serve']:
       [path.join(store.root,'bridge/workspace_artifacts.py')];
+    this.guide=guide;
     const maxBytes=(readOnly?8:1)*1024*1024;
-    const child=this.child=spawn(pythonExecutable(store.root),command,{
+    const child=this.child=spawn(guide?path.join(store.root,'native/pagepilot-core.exe'):pythonExecutable(store.root),command,{
       windowsHide:true,env:{...process.env,PAGEPILOT_WORKSPACES:store.folder,PYTHONIOENCODING:'utf-8'},stdio:['pipe','pipe','ignore']
     });
     const failed=()=>this.close(Error('本地缓存进程已退出。请核对已保存的任务进度。'));
@@ -88,7 +93,7 @@ class ResultPipe {
       catch{return failed();}
       clearTimeout(this.timer);
       this.current=null;
-      this.timer=setTimeout(()=>this.close(),6500);
+      this.timer=setTimeout(()=>this.close(),this.guide?90000:6500);
       this.timer.unref();
       child.unref();child.stdin.unref?.();child.stdout.unref?.();
       if(reply.error)current.reject(Error(reply.error));else current.resolve(reply.result);
@@ -100,7 +105,7 @@ class ResultPipe {
       const c=this.child;
       c.ref();c.stdout.ref?.();c.stdin.ref?.();
       this.current={resolve,reject,bytes:0,parts:[]};
-      this.timer=setTimeout(()=>this.close(Error('本地缓存操作超时，未自动重试。')),45000);
+      this.timer=setTimeout(()=>this.close(Error('本地缓存操作超时，未自动重试。')),this.guide?2500:45000);
       try{c.stdin.write(line+'\n');}catch(e){this.close(e);}
     });
   }
@@ -251,7 +256,9 @@ class WorkspaceStore {
       data.collections = data.collections.filter(c => !removed.has(c.id));
       data.sources = data.sources.filter(s => !removed.has(s.parent));
     }
-    this.save(data); return { saved: true };
+    this.save(data);
+    if(action==='delete')this.clearIndex(data.id);
+    return { saved: true };
   }
   move(session, identifiers, target, before = '', after = '') {
     const data = this.get(session), parent = this.parent(data, target);
@@ -316,7 +323,7 @@ class WorkspaceStore {
     const parent = this.parent(data, destination);
     // A fast multi-select can otherwise share a timestamp and be sorted by filename.
     let order = [...data.sources, ...data.collections].reduce((n, s) => Math.max(n, s.order || 0), Date.now());
-    const maxBytes = preferences(this.folder).maxFileMB * 1024 * 1024;
+    const {maxFileMB,maxStreamMB} = preferences(this.folder);
     const byPath = new Map(data.sources.filter(s => (s.parent || '') === parent).map(s => [s.path.toLowerCase(), s]));
     for (const input of paths) {
       try {
@@ -329,7 +336,7 @@ class WorkspaceStore {
         const full = fs.realpathSync.native(input), stat = fs.statSync(full);
         if ((!stat.isDirectory() || filesOnly) && !stat.isFile()) throw Error('不是普通文件');
         if (stat.isFile() && !isSupportedFilename(full)) throw Error('不支持此文件格式');
-        if (stat.isFile() && stat.size > maxBytes) throw Error('超过文件大小上限，可在首选项修改');
+        if (stat.isFile() && stat.size > (streamed.has(path.extname(full).slice(1).toLowerCase())?maxStreamMB:maxFileMB)*1024*1024) throw Error('超过文件大小上限，可在首选项修改');
         let source = byPath.get(full.toLowerCase());
         if (!source) {
           if (data.sources.length >= MAX_SOURCES) throw Error(`工作区最多添加 ${MAX_SOURCES} 个来源，请使用文件夹`);
@@ -343,13 +350,40 @@ class WorkspaceStore {
     this.save(data);
     return { workspace_id: data.id, added, errors };
   }
+  clearIndex(workspace) {
+    if(!/^[a-f0-9]{32}$/.test(workspace))return;
+    const dir=path.join(this.folder,'.search');
+    try {
+      if(!fs.lstatSync(dir).isDirectory()||fs.lstatSync(dir).isSymbolicLink())return;
+      for(const suffix of ['','-journal','-wal','-shm']){
+        const file=path.join(dir,workspace+'.sqlite3'+suffix);
+        try { if(fs.lstatSync(file).isFile())fs.unlinkSync(file); } catch {}
+      }
+    } catch {}
+  }
   remove(session, identifier) {
     const data = this.get(session);
     data.sources = data.sources.filter(s => s.id + ':' !== identifier);
     this.save(data);
+    this.clearIndex(data.id);
     return { removed: true };
   }
   worker(operation, args) {
+    // Isolated read-only Rust process. No paths, workspace IDs or data
+    // operations are accepted by the guide protocol.
+    if(operation==='guide'){
+      const {query,available,offset=0,limit=3}=args;
+      if(typeof query!=='string'||query.length>140||!Number.isSafeInteger(offset)||offset<0||
+         !Number.isInteger(limit)||limit<1||limit>5||!Array.isArray(available)||available.length>512||
+         !available.every(n=>typeof n==='string'&&/^[a-z][a-z0-9_]{0,99}$/.test(n)))throw Error('无效检索参数');
+      const line=JSON.stringify({query:query.normalize('NFKC'),available,offset,limit});
+      const next=(this.guideQueue||Promise.resolve()).then(()=>{
+        if(!this.guide||this.guide.closed)this.guide=new ResultPipe(this,null,true,true);
+        return this.guide.request(line);
+      });
+      this.guideQueue=next.catch(()=>{});
+      return next;
+    }
     // The desktop browser has its own serial, read-only channel. Never
     // enqueue Office, publication or artifact writes onto that channel.
     if(operation==='list'||operation==='verify_task'){
@@ -446,6 +480,7 @@ function install({ ipcMain, dialog, primary, folder, root }) {
     const win = primary();
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame || !event.senderFrame.url.startsWith('file:')) throw Error('Invalid sender');
     const session = args.session;
+    if (action === 'guide') return store.worker('guide',args);
     if (action === 'workers') return store.workers(args.count);
     if (action === 'offerReferences') return offerReferences(store,dialog,win,args);
     if (action === 'pulse') {

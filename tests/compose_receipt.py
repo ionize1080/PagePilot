@@ -45,3 +45,40 @@ for lost in (OSError(), {}, dict(status='recovery_required'), dict(complete, ope
              dict(complete, verified=False), dict(complete, count=True), dict(complete, count=0)):
     trial(EOFError(), lost, '[PP_UNCONFIRMED]')
 print('PASS 16 receipt scenarios, no write replay')
+
+import asyncio
+from types import SimpleNamespace
+
+
+async def preflight_failures():
+    doc=dict(path='proof.docx', id='one', window=23, hash='h', tracking=False,
+             selection=dict(start=0,end=0,story=1))
+    valid=dict(document=doc)
+    for failure in [None, {}, {'document':{}}, {'document':{'path':'proof.docx'}}, OSError(), RuntimeError('')]:
+        for at in ['before','check','approval','after']:
+            calls=[]
+            def host(action, **kw):
+                key='before' if not calls else 'after' if action=='fingerprint' else 'approval' if action=='approve' else 'check'
+                calls.append(key)
+                if action=='native':
+                    assert kw['name']=='compose_check',kw
+                if key==at:
+                    if isinstance(failure,Exception):
+                        raise failure
+                    return failure
+                return {'check':dict(status='ready'),'approval':dict(approved=True)}.get(key,valid)
+            bridge.host=host
+            bridge.native=lambda tool,a:host('native', name=tool)
+            msg=SimpleNamespace(message=SimpleNamespace(name='word_live_insert_paragraphs',
+                arguments={'position':'end','paragraphs':['Caption']}))
+            try:
+                await bridge.Approval().execute(msg,None)
+            except bridge.ToolError as e:
+                assert str(e)=='[PP_NO_COMMIT] WORD_PREFLIGHT',str(e)
+            else:
+                raise AssertionError(at)
+            assert calls[-1]==at
+    print('PASS 24 malformed/null/failing preflight responses before dispatch')
+
+
+asyncio.run(preflight_failures())

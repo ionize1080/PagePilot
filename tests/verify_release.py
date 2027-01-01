@@ -9,7 +9,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(sys.argv[1]).resolve()
-VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.2'
+VERSION = sys.argv[2] if len(sys.argv) > 2 else '0.6.6'
 prefix = f'PagePilot-{VERSION}'
 tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode('utf-8').split('\0'))
 
@@ -71,17 +71,25 @@ with zipfile.ZipFile(OUT / (prefix + '-portable-win-x64.zip')) as z:
     runtime = set(files(z))
     read = lambda path: z.read('PagePilot/' + path)
     manifest = ledger(read('manifest.sha256'))
+    assert 'native/pagepilot_snapshot.dll' in manifest and read('native/pagepilot_snapshot.dll').startswith(b'MZ')
     assert 'native/pagepilot-core.exe' in manifest and 'PagePilot.dll' in manifest
+    guide=runpy.run_path(str(ROOT/'scripts/Build-Guide.py'))
+    assert 'native/guide.ppi' in manifest and read('native/guide.ppi')==guide['compile_index'](ROOT/'dist',guide['corpus']())
     assert {'Media/ffmpeg.exe','Media/ffprobe.exe','Media/Build-Media.sh','Media/COPYING.LGPLv2.1','Media/COPYING.dav1d'} <= set(manifest)
     assert read('Media/Build-Media.sh')==(ROOT/'scripts/Build-Media.sh').read_bytes()
     # OCR assets are generated at build time. Verify their exact allowlist
     # and their ledger independently of the tracked bridge source files.
     ocr = set()
     if 'scripts/Prepare-OCR.py' in sources:
-        pinned = runpy.run_path(str(ROOT / 'scripts/Prepare-OCR.py'))['ASSETS']
+        assets = runpy.run_path(str(ROOT / 'scripts/Prepare-OCR.py'))
+        pinned = assets['ASSETS']
+        crt = assets['CRT']
+        assert set(crt) == {'msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll'}
+        for name, sha in crt.items():
+            assert digest(read('bridge/ocr/' + name)) == sha, name
         generated = {'pagepilot-ocr.exe', 'onnxruntime.dll', 'Rust-ThirdPartyNotices.txt',
                      'ONNXRuntime-LICENSE.txt', 'ONNXRuntime-ThirdPartyNotices.txt'}
-        ocr = {'bridge/ocr/' + name for name in generated | set(pinned)}
+        ocr = {'bridge/ocr/' + name for name in generated | set(pinned) | set(crt)}
         assert ocr == {name for name in runtime if name.startswith('bridge/ocr/')}
         assert ocr <= set(manifest)
         for name, (_, sha) in pinned.items():

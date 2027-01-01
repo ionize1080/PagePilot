@@ -12,3 +12,4 @@ data/
 *.log
 native/pagepilot-core/target/
 native/pagepilot-ocr/target/
+.pagepilot-build-root

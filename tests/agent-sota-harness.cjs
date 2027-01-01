@@ -22,7 +22,7 @@ const api = {
 };
 const z = new Proxy({}, { get: () => () => z });
 const ctx = vm.createContext({
-  setTimeout, clearTimeout,
+  AbortController, setTimeout, clearTimeout,
   window: { pagepilotFiles: api, pagepilot: { context: async () => doc }, dispatchEvent: () => {} },
   pagepilotContexts: new Map(),
   pagepilotReadOnly: new Set(['pagepilot_context', 'pagepilot_objects']),

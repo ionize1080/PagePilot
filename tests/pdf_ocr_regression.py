@@ -26,6 +26,25 @@ def scan(i):
     return image
 
 
+def cold_start():
+    import win32api, win32process
+    runtime={'msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll','onnxruntime.dll'}
+    for i in range(8):
+        ocr._stop()
+        try:
+            row=ocr.recognize([scan(i)])[0]
+            assert str(67000+i) in row['text'],row.get('error')
+            handle=win32api.OpenProcess(0x410,False,ocr._WORKER.pid)
+            try:
+                loaded=[Path(win32process.GetModuleFileNameEx(handle,h)) for h in win32process.EnumProcessModules(handle)]
+                assert {p.name.lower() for p in loaded if p.parent==ocr.ROOT and p.name.lower() in runtime}==runtime,loaded
+            finally:
+                handle.Close()
+        finally:
+            ocr._stop()
+    print('PASS 8 independent OCR starts with app-local ONNX Runtime and all four VC libraries')
+
+
 def fixtures(folder):
     scans=[scan(k) for k in range(12)]
     scans[0].save(folder/'scan.png')
@@ -98,6 +117,7 @@ def encrypted():
         else:
             raise AssertionError('accepted invalid password')
         assert manage(PASSWORD)=='unlocked'
+        assert files.search_file(wid,fid(name),query='abc')['engine']=='python'
         assert files.outline_file(wid,fid(name))['page_count']==12
         assert files.view_file(wid,fid(name),page=3,region=[0,0,800,600])['data']
         assert '67000' in read(name,count=1)['units'][0]['text']
@@ -165,6 +185,16 @@ def check():
         assert '67011' in read('mixed.pdf',start=600)['units'][0]['text']
     assert read('scans.pdf',ocr='off')['units'][0]['visual']
     assert '67000' in read('scan.png')['units'][0]['text']
+    image=src/'scan.png'
+    old=image.stat()
+    original=image.read_bytes()
+    # The last byte changes while the PNG's image payload stays decodable.
+    image.write_bytes(original[:-1]+bytes([original[-1]^1]))
+    os.utime(image,ns=(old.st_atime_ns,old.st_mtime_ns))
+    with patch.object(ocr,'recognize',wraps=ocr.recognize) as rerun:
+        assert '67000' in read('scan.png')['units'][0]['text'] and rerun.called
+    image.write_bytes(original)
+    print('PASS same-size same-mtime OCR invalidation')
     assert len(read('scans.tiff')['units'])==3
     for f in ['letter.docx','book.xlsx','slides.pptx','letter.wps','book.et','slides.ppsx','od.odt','od.ods','od.odp']:
         img=read(f,ocr='images')
@@ -229,6 +259,8 @@ with tempfile.TemporaryDirectory() as temp:
         return next(x['id']+':' for x in grants if Path(x['path']).name==name)
     def read(name,**args):
         return files.read_file(wid,fid(name),**args)
+    if '--cold' in sys.argv:
+        cold_start()
     check()
     if '--soak' in sys.argv:
         import asyncio

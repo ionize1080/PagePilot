@@ -2,6 +2,7 @@
 from pathlib import Path
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import patch
 import asyncio
 import importlib.util
 import json
@@ -95,6 +96,41 @@ async def run(folder):
     paths[1].write_bytes(original[0])
     failure('FILE_CHANGED',p.commit)
     paths[1].write_bytes(original[1])
+    # A same-size edit after output audit must fail even if LastWriteTime
+    # and the file name look unchanged. No temporary file may survive.
+    validate=merge.validate
+    def altered(*values):
+        report=validate(*values)
+        import os
+        before=paths[0].stat()
+        paths[0].write_bytes(b'!'+original[0][1:])
+        os.utime(paths[0],ns=(before.st_atime_ns,before.st_mtime_ns))
+        return report
+    with patch.object(merge,'validate',altered):
+        failure('FILE_CHANGED',p.commit)
+    assert not target.exists() and not list(folder.glob('.pagepilot-*'))
+    paths[0].write_bytes(original[0])
+    if merge._guard():
+        with merge.verify_sources(p):
+            for name in paths:
+                try:
+                    with name.open('r+b'):
+                        raise AssertionError('file still writable during publication')
+                except PermissionError:
+                    pass
+        for name in paths:
+            with name.open('r+b'):
+                pass
+    def competing(*values):
+        report=validate(*values)
+        target.write_bytes(b'competing output')
+        return report
+    with patch.object(merge,'validate',competing):
+        failure('FILE_EXISTS',p.commit)
+    assert target.read_bytes()==b'competing output'
+    target.unlink()
+    assert not list(folder.glob('.pagepilot-*'))
+    print('PASS late same-length rewrite, concurrent target creation, lock cleanup, no overwrite')
     prior=[]
     def host(action,**kw):
         if action=='approve':
@@ -113,6 +149,21 @@ async def run(folder):
     else:
         raise AssertionError('approval')
     assert not target.exists()
+    bound=dict(path=str(folder/'current.docx'),id='active',window=123,hash='same',selection={'start':1})
+    def expired(action,**kw):
+        if action=='fingerprint':
+            return dict(document=bound,automatic=True)
+        assert action=='approve' and kw['automaticDocument']=='active'
+        return dict(approved=False,changed=True)
+    server.host=expired
+    try:
+        await middle.execute(msg,None)
+    except server.ToolError as e:
+        assert str(e)=='[PP_NO_COMMIT] WORD_CHANGED'
+    else:
+        raise AssertionError('lost grant')
+    assert not target.exists()
+    server.host=host
     res=await middle.execute(msg,None)
     r=res.structured_content
     assert r['status']=='completed' and r['saved'] and r['verified'] and r['count']==3
@@ -129,5 +180,6 @@ async def run(folder):
     print('PASS authenticated merge, approval rejection, structured receipt, separate lists, mixed text/table order, rich runs, comments, links, header isolation, embedded images, no overwrite and no source edits')
 
 
-with tempfile.TemporaryDirectory(prefix='pagepilot-merge-') as temp:
-    asyncio.run(run(Path(temp)))
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='pagepilot-merge-') as temp:
+        asyncio.run(run(Path(temp)))

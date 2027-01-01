@@ -27,7 +27,7 @@ app.whenReady().then(async()=>{
  assert.equal(await js("document.getElementById('rules').value"),'draft');
  await js("document.getElementById('save').click()");
  await wait('!document.getElementById("save").disabled');
- assert.equal(mode,'sidebar');assert.deepEqual(prefs,{maxFileMB:213,searchDepth:6});
+ assert.equal(mode,'sidebar');assert.deepEqual(prefs,{maxFileMB:213,maxStreamMB:100,searchDepth:6});
  mode='window';await js("document.getElementById('save').click()");
  await wait('!document.getElementById("save").disabled');assert.equal(mode,'window');
  await js("document.getElementById('mode').value='sidebar';window.dispatchEvent(new Event('focus'));document.getElementById('save').click()");

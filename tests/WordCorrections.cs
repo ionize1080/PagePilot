@@ -16,8 +16,11 @@ class WordCorrections {
  }
  static BindingFlags Flags=BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Instance;
  [STAThread]static void Main(string[] args){
-  bool live=args.Contains("--qwen-live"),headers=args.Contains("--headers");
+  bool live=args.Contains("--qwen-live"),headers=args.Contains("--headers"),large=args.Contains("--large");
+  if(large&&!args.Contains("--compose"))throw new ArgumentException();
   bool compose=args.Contains("--compose"),merged=args.Contains("--merged"),drawing=args.Contains("--draw");
+  bool burst=args.Contains("--burst"),stress=args.Contains("--stress")||burst,charts=args.Contains("--charts")||stress,batch=args.Contains("--batch");
+  if((charts||batch)&&(!compose||live||drawing||merged||charts&&batch))throw new ArgumentException();
   if(compose&&(headers||live&&merged)||drawing&&(!compose||live||merged))throw new ArgumentException();
   var runner=new F.Form{ShowInTaskbar=false,WindowState=F.FormWindowState.Minimized};
   runner.Shown+=async(s,e)=>{
@@ -34,7 +37,11 @@ class WordCorrections {
     word=Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));
     word.Visible=false;word.AutomationSecurity=3;word.DisplayAlerts=0;
     doc=word.Documents.Add();doc.SetCompatibilityMode(14);
-    if(drawing){
+    if(large){
+     doc.Content.Text=string.Join("\r",Enumerable.Range(1,6000).Select(i=>"Record "+i+" "+new string('x',245)));
+     doc.Content.NoProofing=1;
+     doc.Sections[1].Headers[1].Range.Text="Stable header";
+    }else if(drawing){
      doc.PageSetup.PaperSize=7;
      doc.PageSetup.TopMargin=doc.PageSetup.LeftMargin=doc.PageSetup.BottomMargin=doc.PageSetup.RightMargin=72f;
      doc.Content.Text="稿件审校与发布\r编辑团队\r\r审校流程\r\r版面配色与线条\r\r";
@@ -54,6 +61,12 @@ class WordCorrections {
      }
      doc.RemovePersonalInformation=true;
      doc.BuiltInDocumentProperties["Author"].Value="PagePilot";
+    }else if(stress){
+     doc.Content.Text="ABCXYZ\r"+string.Join("\r",Enumerable.Range(1,1200).Select(i=>"Paragraph "+i+" "+new string('x',80)))+"\r";
+     doc.Content.NoProofing=1;
+     doc.Paragraphs[1].Style=doc.Styles[-2];
+     doc.Paragraphs[1].Format.Alignment=1;
+     doc.Bookmarks.Add("FooterMark",doc.Paragraphs[1201].Range);
     }else if(compose&&merged){
      doc.Content.Text="Synthetic ledger\r";
      dynamic grid=doc.Tables.Add(doc.Range(0,0),50,5);
@@ -100,8 +113,9 @@ class WordCorrections {
      type.GetField("AutoApprove",Flags).SetValue(host,true);
     }
     type.GetMethod("StartBridge",Flags).Invoke(host,null);
-    var start=new ProcessStartInfo(Path.Combine(dist,"Python","python.exe"),compose?"-u tests/word_composition.py"+(merged?" --merged":drawing?" --draw":""):headers?"-u tests/header_lines.py":"-u tests/word_corrections.py"){
+    var start=new ProcessStartInfo(Path.Combine(dist,"Python","python.exe"),compose?"-u tests/word_composition.py"+(merged?" --merged":drawing?" --draw":burst?" --stress --burst":stress?" --stress":charts?" --charts":batch?" --batch":""):headers?"-u tests/header_lines.py":"-u tests/word_corrections.py"){
       UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Environment.CurrentDirectory};
+    if(large)start.EnvironmentVariables["PAGEPILOT_TEST_LARGE"]="1";
     if(live){
      start.FileName=Path.Combine(dist,"Browser","electron.exe");
      start.Arguments="tests/desktop-upgrade.cjs --qwen-live --word-corrections"+(headers?" --headers":compose?" --compose":"");
@@ -151,13 +165,16 @@ class WordCorrections {
     };
     timer.Start();
     if(!live){start.RedirectStandardError=true;start.RedirectStandardOutput=true;}
+    var excelBefore=Process.GetProcessesByName("EXCEL").Select(x=>x.Id).ToArray();
+    var excelNew=new HashSet<int>();
     using(var child=Process.Start(start)){
      if(!live){
       child.ErrorDataReceived+=(sender,line)=>Console.WriteLine(line.Data);child.BeginErrorReadLine();
       child.OutputDataReceived+=(sender,line)=>Console.WriteLine(line.Data);child.BeginOutputReadLine();
      }
-     var stop=DateTime.UtcNow.AddSeconds(live?340:145);
+     var stop=DateTime.UtcNow.AddSeconds(charts?1000:live?340:batch?320:145);
      while(!child.HasExited){
+      if(charts)foreach(var p in Process.GetProcessesByName("EXCEL"))using(p)if(!excelBefore.Contains(p.Id))excelNew.Add(p.Id);
       if(DateTime.UtcNow>stop){child.Kill();throw new Exception("Word correction test timeout");}
       await Task.Delay(60);
      }
@@ -165,11 +182,51 @@ class WordCorrections {
     }
     if(compose){
      string saved=Path.Combine(qa,"proof.docx");
+     if(charts){
+      Console.WriteLine("New Excel PIDs sampled during test: "+excelNew.Count);
+      if((int)word.Documents.Count!=1||!Equals(word.ActiveDocument,doc))throw new Exception("Document leaked or changed");
+     }
+     if(large){
+      if(!(bool)doc.Undo(1)||((string)doc.Content.Text).Contains("line-8")||((string)doc.Content.Text).Contains("line-7")== (Environment.GetEnvironmentVariable("PAGEPILOT_TEST_COMPOSE_BATCH")=="1"))throw new Exception("Large undo");
+      if(!(bool)doc.Redo(1)||!((string)doc.Content.Text).Contains("line-8"))throw new Exception("Large redo");
+     }
+     if(stress){
+      if(!(bool)doc.Undo(1)||(string)doc.InlineShapes[1].Chart.SeriesCollection(8).Name!="Team 8")throw new Exception("Series undo");
+      if(burst)for(int i=1;i<=8;i++)if((string)doc.InlineShapes[1].Chart.SeriesCollection(i).Name!="Team "+i)throw new Exception("Incomplete batch undo");
+      Console.WriteLine("PASS final series update is one undo unit");
+     }
      if(live){
       if((bool)doc.Saved)throw new Exception("Unexpected model save");
       doc.SaveAs2(saved,16,AddToRecentFiles:false);
      }
      doc.Close(0);doc=word.Documents.Open(saved,ReadOnly:true,AddToRecentFiles:false);
+     if(large){
+      if((int)doc.Paragraphs.Count!=6008||!((string)doc.Content.Text).Contains("line-8")||
+          !((string)doc.Sections[1].Headers[1].Range.Text).Contains("Stable header"))throw new Exception("Large save");
+      Console.WriteLine("PASS 6008 paragraphs, header, Undo, Redo and disk readback");return;
+     }
+     if(stress){
+      if((int)doc.InlineShapes.Count!=1||(int)doc.Paragraphs.Count!=1202||(string)doc.Paragraphs[1].Range.Text!="ABC/XYZ\r"||
+         (int)doc.Paragraphs[1].OutlineLevel!=1||(int)doc.Paragraphs[1].Format.Alignment!=1||
+         !(bool)doc.Bookmarks.Exists("FooterMark")||(string)doc.InlineShapes[1].Chart.SeriesCollection(8).Name!="系列 8 & <8>")
+        throw new Exception("Chart stress readback");
+      Console.WriteLine("PASS large chart, middle of heading, 1202 paragraphs, bookmark, alignment, one open document");return;
+     }
+     if(charts){
+      if((int)doc.InlineShapes.Count!=10||!((string)doc.Content.Text).Contains("Figure 10"))throw new Exception("Missing figures");
+      dynamic first=doc.InlineShapes[1].Chart,last=doc.InlineShapes[10].Chart;
+      if((string)first.SeriesCollection(1).Name!="A2"||(string)first.SeriesCollection(2).Name!="B2"||
+         (double)first.Axes(2,1).MaximumScale!=8||(int)last.SeriesCollection(2).AxisGroup!=2)throw new Exception("Chart readback");
+      Console.WriteLine("PASS 10 charts, updated series and secondary axis after Word reopen");return;
+     }
+     if(batch){
+      if((int)doc.Paragraphs.Count!=53||(int)doc.Paragraphs[3].OutlineLevel!=1)throw new Exception("Batch readback");
+      dynamic output=word.Documents.Open(Path.Combine(qa,"combined.docx"),ReadOnly:true,AddToRecentFiles:false);
+      try{
+       if((int)output.Sections.Count!=12||!((string)output.Content.Text).Contains("Source 12"))throw new Exception("Merge readback");
+      }finally{output.Close(0);}
+      Console.WriteLine("PASS Word reopened 53 paragraphs and 12 ordered sources, no prompt");return;
+     }
      if(drawing){
       if((int)doc.CompatibilityMode!=14||(int)doc.InlineShapes.Count!=1||(int)doc.Shapes.Count!=2||
          (int)doc.InlineShapes[1].SmartArt.AllNodes.Count!=4)throw new Exception("Missing drawings");

@@ -88,6 +88,27 @@ class WorkspaceTests(unittest.TestCase):
         listed = files.list_files(self.wid, self.sid + ':', limit=3)
         self.assertEqual(len(listed['entries']), 3); self.assertIsNotNone(listed['next_cursor']); self.assertFalse(listed['contentIncluded'])
         self.assertNotIn('ORCHID', json.dumps(listed)); self.assertNotIn('.env', json.dumps(files.list_files(self.wid, self.sid + ':', limit=100)))
+    def test_index_segments(self):
+        from unittest.mock import patch
+        for name in ['report.docx','slides.pptx','text.pdf','revenue.xlsx']:
+            file_id=self.fid(name)
+            first=files.search_file(self.wid,file_id,'120')
+            self.assertTrue(first['hits'],name)
+            if files.native_accel.find_binary():
+                self.assertEqual(first['engine'],'rust')
+                with patch.object(files,'units_from',side_effect=AssertionError('unexpected second extraction')):
+                    again=files.search_file(self.wid,file_id,'20')
+                    self.assertTrue(again['hits'])
+            with patch.object(files.native_accel,'find_binary',return_value=None):
+                ref=files.search_file(self.wid,file_id,'120')
+                self.assertEqual(first['hits'],ref['hits'])
+        selected=['.docx','.pptx','.xlsx']
+        grep=files.grep_files(self.wid,'120',extensions=selected,include_documents=True)
+        self.assertTrue({'report.docx','slides.pptx','revenue.xlsx'}<={r['name'] for r in grep['hits']},grep)
+        self.assertFalse(files.grep_files(self.wid,'120',extensions=selected)['hits'])
+        self.assertTrue(files.grep_files(self.wid,'ORCHID',extensions=['.docx'],include_documents=True,context_lines=1)['hits'][0]['before'])
+        with self.assertRaises(ValueError):
+            files.search_file(self.wid,self.fid('report.docx'),'120',expected_revision='old')
     def test_02_paths_and_grants(self):
         for path in ['../secret.txt', '/etc/passwd', 'C:/Windows/test.txt', '.env', '..\\secret']:
             with self.assertRaises(ValueError): files.read_file(self.wid, self.fid(path))
