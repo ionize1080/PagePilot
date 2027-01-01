@@ -260,8 +260,9 @@ window.pagepilotInterface=(host,labels)=>{
     $('pp-hit').textContent=inputs?(100*hits/inputs).toFixed(1)+'%':'—';
     $('pp-hit').title=inputs?'已回报的输入中，读取缓存 '+number(hits)+' / '+number(inputs):'服务商未回报';
     $('pp-saved').textContent=number(count);
-    if(!live){stop();return;}
-    if(liveRun!==run){
+    const paused=!live&&s?.status==='paused'&&!s.short;
+    if(!live){stop();if(!paused)return;}
+    if(live&&liveRun!==run){
       stop();liveRun=run;liveSince=run.startedAt||Date.now();timer=setInterval(clock,1000);
     }
     const el=node();if(!el)return;
@@ -311,12 +312,24 @@ window.pagepilotInterface=(host,labels)=>{
         <div class="decision-meta"><span id="remaining"></span><button type="button" id="skip">让模型判断</button></div>
       </form><details id="dialogue" hidden open><summary><span id="dialogue-question"></span><span id="dialogue-state"></span></summary><div id="dialogue-answer" tabindex="0" role="status" aria-live="polite" aria-atomic="true"></div></details><div class="bar"><i aria-hidden="true"></i><b id="doing" role="status"></b><span class="target" id="target"></span><span class="meta"><span id="tok"></span><span id="progress"></span><time id="elapsed"></time><button type="button" class="chip" id="open-trace">详情</button><button type="button" class="chip" id="quick-pause">暂停</button></span></div><div class="rail" id="rail" hidden><div class="fill" id="fill"></div></div>`;
       el.shadowRoot.getElementById('open-trace').onclick=()=>window.dispatchEvent(new CustomEvent('pagepilot:open-trace'));
-      el.shadowRoot.getElementById('quick-pause').onclick=()=>liveRun?.cancel?.();
+      el.shadowRoot.getElementById('quick-pause').onclick=()=>liveRun?liveRun.cancel?.():$('agent-resume').click();
     }
     el.hidden=false;
     el.toggleAttribute('dark',host.hasAttribute('dark'));
     const latestTrace=(s?.trace||[]).at(-1);
     const get=id=>el.shadowRoot.getElementById(id);
+    get('quick-pause').textContent=paused?'核对并继续':'暂停';
+    get('elapsed').hidden=paused;
+    el.shadowRoot.querySelector('.bar i').hidden=paused;
+    if(paused){
+      get('decision').hidden=get('dialogue').hidden=get('rail').hidden=true;
+      get('doing').textContent=s.pauseCode==='save'?'Word 保存待核对':s.pending?'写入待核对':'任务已暂停';
+      get('doing').title=s.pauseReason||'';
+      get('target').textContent=get('tok').textContent='';
+      get('progress').textContent=s.steps+' 步';
+      return;
+    }
+    get('doing').title='';
     decision(el.shadowRoot,run);
     const rows=s.dialogue||[],dock=get('dialogue');
     dock.hidden=!rows.length;

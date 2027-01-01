@@ -15,10 +15,11 @@ LOCAL = {
 }
 OVERRIDE = {
     'word_live_insert_paragraphs':'Use position=end without targets or before/after with one 0-based anchor. Up to 256 plain paragraphs per undo group.',
-    'merge_documents':'Merge 2–500 closed DOCX files in source_filenames order. Choose a new target_filename. Verify count and audit.',
+    'merge_documents':'Merge 2–500 closed DOCX files in source_filenames order. Use workspace F refs or absolute paths. Choose a new target_filename beside the active document. Check count, audit and omittedExternalSettings.',
+    'word_live_format_text':'Use Heading 1–9 or 标题 1–9 outside tables. Choose start_paragraph or start/end offsets. Check the verified Word receipt.',
     'add_digital_signature':'Adds visible signature metadata only. Do not claim certificate signing or validation.',
     'word_live_replace_text':'Use exact short literals. With tracking use a single match and replace_all=false. Inspect revisions.',
-    'word_live_save':'Save only when requested. Verify the bound document and any requested save_as path.',
+    'word_live_save':'Save when requested, after the final edit. For an untitled document give save_as a NEW absolute path. Keep the returned path for subsequent calls. Verify saved=true. PDF export does not save Word.',
     'workspace_excel_edit':'Submit 1–40 actions to a new retained XLSX copy. Read saved ranges. For nested fields search the exact operation.',
     'pagepilot_object_create':'Use current document.path and an explicit scope. Check schema for kind and parameters. To insert use start=end.',
     'pagepilot_object_edit':'Read the object again for a fresh handle. Use a named operation with parameters, or set with sparse properties.',

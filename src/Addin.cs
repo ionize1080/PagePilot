@@ -50,7 +50,7 @@ namespace PagePilot {
     aiPane.Visible=true;aiControl.Attach(aiHandle);
    }else if(aiPane!=null){aiControl.Detach();aiPane.Visible=false;}
   }
-  private object ApprovalState(){object current=App.Documents.Count==0?null:(object)App.ActiveDocument;if(!object.Equals(approvalDocument,current)){AutoApprove=false;nextVersion=null;}if(current==null)WordSnapshot.Reset();return new{automatic=AutoApprove,mode=AiMode,revision=++stateRevision};}
+  private object ApprovalState(){object current=App.Documents.Count==0?null:(object)App.ActiveDocument;if(!object.Equals(approvalDocument,current)){AutoApprove=false;}if(current==null)WordSnapshot.Reset();return new{automatic=AutoApprove,mode=AiMode,revision=++stateRevision};}
   private NamedPipeServerStream listener;
   private volatile bool stopping;
   private Process chat;private Stopwatch assistantStartup;internal readonly Dictionary<string,double> AssistantMetrics=new Dictionary<string,double>();
@@ -70,7 +70,7 @@ namespace PagePilot {
   public void OnBeginShutdown(ref Array custom){Log("OnBeginShutdown");Shutdown();}
   public void OnStartupComplete(ref Array custom){Log("OnStartupComplete");}
   public void OnAddInsUpdate(ref Array custom){}
-  private void Shutdown(){WordSnapshot.Reset();nextVersion=null;responseDigest=null;HostHealth.Reset(typeof(Connect).Assembly.Location,typeof(Connect).Assembly.GetName().Version.ToString());stopping=true;aiControl?.Detach();try{if(settingsProcess!=null&&!settingsProcess.HasExited)settingsProcess.CloseMainWindow();}catch{}listener?.Dispose();listener=null;try{if(chat!=null&&!chat.HasExited)chat.CloseMainWindow();}catch{} Dispatcher?.Dispose();panes.Clear();documentIds.Clear();Current=null;Log("Shutdown completed");}
+  private void Shutdown(){WordSnapshot.Reset();responseDigest=null;HostHealth.Reset(typeof(Connect).Assembly.Location,typeof(Connect).Assembly.GetName().Version.ToString());stopping=true;aiControl?.Detach();try{if(settingsProcess!=null&&!settingsProcess.HasExited)settingsProcess.CloseMainWindow();}catch{}listener?.Dispose();listener=null;try{if(chat!=null&&!chat.HasExited)chat.CloseMainWindow();}catch{} Dispatcher?.Dispose();panes.Clear();documentIds.Clear();Current=null;Log("Shutdown completed");}
   public void CTPFactoryAvailable(Office.ICTPFactory value){factory=value;Log("CTPFactoryAvailable");}
   public string GetCustomUI(string ribbonId)=>@"<customUI xmlns='http://schemas.microsoft.com/office/2009/07/customui' onLoad='RibbonLoaded'><ribbon><tabs><tab id='PagePilot' label='PagePilot'><group id='ppTools' label='文档增强'><button id='ppAI' label='AI 助手' getImage='RibbonImage' size='large' onAction='OpenAI'/><button id='ppRegex' label='正则查找替换' getImage='RibbonImage' size='large' onAction='OpenRegex'/><button id='ppNav' label='自动导航' getImage='RibbonImage' size='large' onAction='OpenNavigation'/><button id='ppSettings' label='设置' getImage='RibbonImage' size='large' onAction='OpenSettings'/></group></tab></tabs></ribbon></customUI>";
   public void OpenAI(Office.IRibbonControl c){if(Dispatcher.InvokeRequired){Dispatcher.Invoke(new Action(()=>OpenAI(c)));return;}try{LaunchChat();}catch(Exception e){MessageBox.Show(e.Message,"PagePilot");}}
@@ -202,7 +202,7 @@ namespace PagePilot {
      approvalPending=true;try{if(!ConfirmAutomatic())return ApprovalState();}finally{approvalPending=false;}
      if(App.Documents.Count==0||!Equals(requested,(object)App.ActiveDocument))return ApprovalState();
      approvalDocument=requested;
-    }AutoApprove=enabled;if(!enabled)nextVersion=null;return ApprovalState();
+    }AutoApprove=enabled;return ApprovalState();
    }
    if(action=="settings_provider"){pendingProvider=true;LaunchChat();return new{opened=true};}
    if(action=="settings_read")return new{theme=Theme,navigationGap=NavigationGap,navigationAppearance=NavigationStyle,aiMode=AiMode,headingRules=ReadRulesText()};
@@ -216,6 +216,7 @@ namespace PagePilot {
     ApprovalState();
     return new{automaticApproval=AutoApprove,wordVersion=(string)App.Version,majorVersion=(int)double.Parse((string)App.Version,System.Globalization.CultureInfo.InvariantCulture),documentOpen=App.Documents.Count>0,compatibilityMode=App.Documents.Count>0?(int)App.ActiveDocument.CompatibilityMode:0,officeBitness=Environment.Is64BitProcess?64:32,tracking=App.Documents.Count>0&&(bool)App.ActiveDocument.TrackRevisions,readOnly=App.Documents.Count>0&&(bool)App.ActiveDocument.ReadOnly,protectedDocument=App.Documents.Count>0?(int)App.ActiveDocument.ProtectionType!=-1:false};
    }
+   if(action=="save_approved")return SaveApproved((Dictionary<string,object>)req["snapshot"],Convert.ToString(req["saveAs"]));
    if(action=="checkpoint"){
     if(App.Documents.Count==0 || Convert.ToString(req["document"])!=(string)App.ActiveDocument.FullName)throw new Exception("活动文档已变化。");
     NativeTools.Backup(App.ActiveDocument);return new{saved=true};
@@ -227,10 +228,47 @@ namespace PagePilot {
     try{if(target==null){target=App.Documents.Open(path,ReadOnly:true,Visible:false);opened=true;}target.ExportAsFixedFormat(output,17);return new{success=true,path=output};}
     finally{if(opened&&target!=null)target.Close(0);}
    }
-   if(action=="native"){nextVersion=null;return NativeTools.Execute(this,Convert.ToString(req["name"]),Payload(req));}
+   if(action=="native"){return NativeTools.Execute(this,Convert.ToString(req["name"]),Payload(req));}
    throw new Exception("Unknown action");
   }
   internal static string ReadRulesText(){string file=Path.Combine(Data,"heading-rules.txt");return File.Exists(file)?File.ReadAllText(file):"";}
+  // Stay on the approving Word STA. A process-wide COM lookup can select a
+  // different instance, and Save may return normally after a canceled prompt.
+  private object SaveApproved(Dictionary<string,object> snapshot,string target){
+   object Reject(string code)=>new{status="not_applied",code};
+   if(!MatchesApproval(snapshot))return Reject("CHANGED");
+   dynamic doc=App.ActiveDocument;
+   string path=doc.FullName;
+   if(!Equals(snapshot["path"],path)||!Equals(snapshot["tracking"],(bool)doc.TrackRevisions))return Reject("CHANGED");
+   bool copy=!string.IsNullOrEmpty(target);
+   bool pdf=copy&&Path.GetExtension(target).Equals(".pdf",StringComparison.OrdinalIgnoreCase);
+   var formats=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase){
+    {".docx",16},{".docm",13},{".doc",0},{".rtf",6},{".txt",2},{".pdf",17}};
+   int format=0;
+   if(copy){
+    if(!Path.IsPathRooted(target)||!Directory.Exists(Path.GetDirectoryName(target))||
+       !formats.TryGetValue(Path.GetExtension(target),out format))return Reject("FILE_INVALID");
+    if(File.Exists(target)||Directory.Exists(target))return Reject("FILE_EXISTS");
+   }else{
+    if(string.IsNullOrEmpty((string)doc.Path))return Reject("SAVE_PATH");
+    if((bool)doc.ReadOnly)return Reject("PROTECTED");
+   }
+   string raw=ObjectTools.FlatOpc((object)doc);
+   if(!Equals(snapshot["hash"],WordSnapshot.Digest((object)doc,raw))||!MatchesApproval(snapshot))return Reject("CHANGED");
+   string backup=NativeTools.BackupSnapshot((object)doc,raw);
+   if(copy&&(File.Exists(target)||Directory.Exists(target)))return Reject("FILE_EXISTS");
+   if(pdf)doc.ExportAsFixedFormat(target,17);
+   else if(copy)doc.SaveAs2(target,FileFormat:format,AddToRecentFiles:false);
+   else doc.Save();
+   string actual=doc.FullName;
+   string expected=copy?target:path;
+   bool remote=Uri.TryCreate(expected,UriKind.Absolute,out var uri)&&!uri.IsFile;
+   bool written=remote||File.Exists(expected)&&new FileInfo(expected).Length>0;
+   if(!written||!MatchesWindow(snapshot)||!string.Equals(actual,pdf?path:expected,StringComparison.OrdinalIgnoreCase)||
+      (!pdf&&!(bool)doc.Saved))return new{status="recovery_required",backup};
+   return new{status=pdf?"exported":"saved",success=true,verified=true,saved=!pdf,document=(string)doc.Name,
+              id=DocumentId((object)doc),path=actual,saved_as=copy?target:null,backup};
+  }
   // Keep the RCW alive while its document is open. A path or a window is
   // not a document identity: a window can change and a path can be reopened.
   private readonly Dictionary<object,string> documentIds=new Dictionary<object,string>();
@@ -253,43 +291,24 @@ namespace PagePilot {
   static Dictionary<string,object> Payload(Dictionary<string,object> req)=>
    req["arguments"] as Dictionary<string,object>??Json().Deserialize<Dictionary<string,object>>(Convert.ToString(req["arguments"]));
   static bool Guarded(string tool)=>tool=="pagepilot_object_edit"||tool=="pagepilot_object_create"||
-   tool=="word_live_insert_paragraphs"||tool=="word_live_add_table"||tool=="word_live_format_table"||
+   tool=="word_live_format_text"||tool=="word_live_insert_paragraphs"||tool=="word_live_add_table"||tool=="word_live_format_table"||
    tool=="pagepilot_table_layout"||tool=="pagepilot_text_layout"||tool=="pagepilot_export_pdf";
-  // One-shot expected version only. Never use this as the actual version:
-  // every eligible writer must compare a new live export inside Mutate/Export.
-  sealed class VersionHint {
-   internal WeakReference Doc;
-   internal Task<string> Value;
-   internal Stopwatch Age;
-   internal long Window;
-   internal string Path;
-   internal bool Tracking;
-  }
-  VersionHint nextVersion;
   internal bool Serving;
   Task<string> responseDigest;
-  internal void Observed(object document,Task<string> value,bool background=false){
-   if(background)responseDigest=value;
-   if(!AutoApprove||!Equals(approvalDocument,document))return;
-   dynamic d=document;
-   nextVersion=new VersionHint{Doc=new WeakReference(document),Value=value,Age=Stopwatch.StartNew(),
-    Window=WordWindows.Handle(App.ActiveWindow).ToInt64(),Path=(string)d.FullName,Tracking=(bool)d.TrackRevisions};
-  }
+  internal void Observed(Task<string> value){responseDigest=value;}
   private object Fingerprint(string tool){
-   var hint=nextVersion;nextVersion=null;
-   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();nextVersion=null;AutoApprove=false;return new{document=(object)null};}
+   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;string fingerprintId=DocumentId((object)d);
    string path=(string)d.FullName;bool tracking=d.TrackRevisions;long window=WordWindows.Handle(App.ActiveWindow).ToInt64();
    bool autoCheck=AutoApprove&&Guarded(tool)&&Equals(approvalDocument,(object)d);
-   bool use=autoCheck&&hint!=null&&hint.Age.ElapsedMilliseconds<15000&&ReferenceEquals(hint.Doc.Target,(object)d)&&
-    hint.Window==window&&hint.Path==path&&hint.Tracking==tracking&&hint.Value.Status==TaskStatus.RanToCompletion;
-   if(use&&WordTiming.Detail)Log("snapshot.expected.cached");
-   string hash=use?hint.Value.Result:ObjectTools.Hash((object)d);
+   // Word can finish pagination or update metadata after a write. Cache
+   // digest work for identical blocks, never the expected document itself.
+   string hash=ObjectTools.Hash((object)d);
    return new{automatic=AutoApprove,autoCheck,document=new{path,id=fingerprintId,hash,tracking,window,selection=new{story=(int)App.Selection.StoryType,start=(int)App.Selection.Start,end=(int)App.Selection.End}}};
   }
   internal object Context(int start=1,int count=10000)=>ReadContext(start,count,0,int.MaxValue,"");
   internal object ReadContext(int start,int count,int offset,int maxChars,string expectedRevision){
-   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();nextVersion=null;AutoApprove=false;return new{document=(object)null};}
+   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;var paragraphs=new List<object>();
    if(start<1||count<1||count>10000||offset<0||maxChars<128||(maxChars>60000&&maxChars!=int.MaxValue))
      throw new Exception("start 从 1 开始，count 为 1–10000，offset 从 0 开始，max_chars 为 128–60000。");
@@ -382,10 +401,17 @@ namespace PagePilot {
     text=text.Substring(0,n),truncated=n<text.Length,visibleLength=text.Length};
   }
   internal object Identity(){
-   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();nextVersion=null;AutoApprove=false;return new{document=(object)null};}
+   if(App.Documents.Count==0){documentIds.Clear();WordSnapshot.Reset();AutoApprove=false;return new{document=(object)null};}
    dynamic d=App.ActiveDocument;
    string fingerprintId=DocumentId((object)d);
    return new{document=new{name=(string)d.Name,path=(string)d.FullName,saved=(bool)d.Saved,id=fingerprintId}};
+  }
+  private Win32Owner ApprovalOwner(){
+   // The separate assistant window can cover Word. Keep the prompt
+   // modal to its visible owner without making it globally topmost.
+   if(AiMode=="window"&&aiHandle!=IntPtr.Zero&&Native.IsWindowVisible(aiHandle)&&!Native.IsIconic(aiHandle))
+    return new Win32Owner(aiHandle);
+   return new Win32Owner(WordWindows.Handle(App.ActiveWindow));
   }
   private bool ConfirmAutomatic(){float dpi=WordWindows.Dpi(WordWindows.Handle(App.ActiveWindow));using(var form=new Form{Text="PagePilot · 确认自动批准",Width=(int)(560*dpi),Height=(int)(290*dpi),Font=new System.Drawing.Font("Microsoft YaHei UI",10),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
    form.Controls.Add(new Label{Dock=DockStyle.Fill,Padding=new Padding((int)(24*dpi)),Text="启用后，AI 可直接编辑文档、保存文件、合并多个文档到新文件，无需逐项批准。\n\n仅在本次 Word 会话中当前文档处于活动状态时有效。切换文档或重启会恢复手动批准。\n\n确认启用自动批准？"});
@@ -395,7 +421,8 @@ namespace PagePilot {
     form.Left=area.Left+Math.Max(0,(area.Width-form.Width)/2);
     form.Top=area.Top+Math.Max(0,(area.Height-form.Height)/2);
     form.BringToFront();Native.SetForegroundWindow(form.Handle);no.Focus();
-   };return form.ShowDialog(new Win32Owner(WordWindows.Handle(App.ActiveWindow)))==DialogResult.Yes;
+   };
+   return form.ShowDialog(ApprovalOwner())==DialogResult.Yes;
   }}
   private static string ApprovalText(string name,string args){
    if(name=="pagepilot_remove_header_lines"){
@@ -424,11 +451,13 @@ namespace PagePilot {
    var details=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Text=ApprovalText(name,args),BorderStyle=BorderStyle.None};var body=new Panel{Dock=DockStyle.Fill,Padding=new Padding((int)(16*dpi))};body.Controls.Add(details);form.Controls.Add(body);
    var bar=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=(int)(46*dpi),FlowDirection=FlowDirection.RightToLeft};
    var yes=new Button{Text="批准此次操作",Width=(int)(140*dpi),Height=(int)(32*dpi),DialogResult=DialogResult.OK};var no=new Button{Text="拒绝",Width=(int)(90*dpi),Height=(int)(32*dpi),DialogResult=DialogResult.Cancel};bar.Controls.Add(yes);bar.Controls.Add(no);form.Controls.Add(bar);form.CancelButton=no;form.Shown+=(s,e)=>{Native.SetForegroundWindow(form.Handle);details.SelectionStart=0;details.SelectionLength=0;no.Focus();};
-   return form.ShowDialog(new Win32Owner(WordWindows.Handle(App.ActiveWindow)))==DialogResult.OK;
+   return form.ShowDialog(ApprovalOwner())==DialogResult.OK;
   }}
  }
  internal static class Native{
   [DllImport("user32.dll")]internal static extern bool PostMessage(IntPtr h,uint message,IntPtr w,IntPtr l);
+  [DllImport("user32.dll")]internal static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")]internal static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")]internal static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")]internal static extern bool ShowWindow(IntPtr h,int command);
   [DllImport("user32.dll")]private static extern uint GetDpiForWindow(IntPtr h);

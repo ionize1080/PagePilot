@@ -51,17 +51,19 @@ class ApprovalRegression{
  grant=Guard();
  Ask(new Dictionary<string,object>{{"action","native"},{"name","pagepilot_objects"},{"arguments",inspect}});
  doc.Range(0,4).Text="peer";
- var stale=Ask(new Dictionary<string,object>{{"action","fingerprint"},{"guardedTool","word_live_insert_paragraphs"}});
- var hinted=(Dictionary<string,object>)json.DeserializeObject(json.Serialize(Field(stale,"document")));
- if(!Equals(hinted["hash"],grant["hash"])||!(bool)Field(stale,"autoCheck"))throw new Exception("No version hint");
+ var fresh=Ask(new Dictionary<string,object>{{"action","fingerprint"},{"guardedTool","word_live_insert_paragraphs"}});
+ var live=(Dictionary<string,object>)json.DeserializeObject(json.Serialize(Field(fresh,"document")));
+ if(Equals(live["hash"],grant["hash"])||!Equals(live["hash"],Guard()["hash"])||!(bool)Field(fresh,"autoCheck"))
+  throw new Exception("Preflight did not see the current document");
  var combined=new Dictionary<string,object>(confirm);
  combined["arguments"]=json.Serialize(new{document=(string)doc.FullName,position="end",paragraphs=new[]{"must not be inserted"}});
- combined["autoCheck"]=hinted;
+ combined["autoCheck"]=live;
  if(!(bool)Field(Ask(combined),"guardedApply"))throw new Exception("Guarded preview failed");
- hinted["automaticGuard"]=true;
- Reject(hinted);
- if(Equals(hinted["hash"],Guard()["hash"]))throw new Exception("Stale fingerprint retained");
- Console.WriteLine("PASS one-use hint plus combined preview rejects an intervening same-length edit at apply");
+ live["automaticGuard"]=true;
+ doc.Range(0,4).Text="late";
+ Reject(live);
+ if(Equals(live["hash"],Guard()["hash"]))throw new Exception("Stale fingerprint retained");
+ Console.WriteLine("PASS live preflight sees same-length edits and rejects further changes after preview");
  grant=Guard();
  Console.WriteLine("PASS automatic apply rejects new content, formatting, tracking, window or path");
  dynamic other=app.Documents.Add();

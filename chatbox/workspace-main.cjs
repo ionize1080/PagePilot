@@ -7,18 +7,29 @@ const {log}=require('./event-log.cjs');
 const MAX_SOURCES = 500;
 // Log decisions only after the checkpoint is durable. Do not log a path,
 // prompt, document value, model error, session ID or write arguments.
+const loggedStops=new Map();
+const loggedSaves=new Map();
 function logCheckpoint(task) {
   if(!task||!Number.isSafeInteger(task.steps))return;
   const id=crypto.createHash('sha256').update(JSON.stringify([task.workspace,task.user])).digest('hex').slice(0,12);
   const prefix='task='+id+' step='+task.steps;
+  if(Number.isSafeInteger(task.blockedSaveStep)&&loggedSaves.get(id)!==task.blockedSaveStep){
+    loggedSaves.set(id,task.blockedSaveStep);
+    if(loggedSaves.size>128)loggedSaves.delete(loggedSaves.keys().next().value);
+    log('save.duplicate_blocked','task='+id+' step='+task.blockedSaveStep);
+  }
   const last=task.actions?.at?.(-1);
   if(last&&last.step===task.steps&&['DENIED','CHANGED','OVERLAP','UNSUPPORTED','AMBIGUOUS','INVALID','ROLLED_BACK'].includes(last.reason))
     log('write.not_applied',prefix+' code='+last.reason);
   if(task.status==='paused'||task.status==='done'){
     const reason=task.pending?'unconfirmed':task.wordReview?'word_review':task.status==='done'?'complete':
       task.planItems?.some?.(item=>item?.status==='blocked')?'blocked':task.pauseCode||'interrupted';
-    log('task.'+task.status,prefix+' reason='+(['unconfirmed','word_review','complete','blocked','interrupted','cycle','access','network','io','space','busy','throttle','input','source','vision','format'].includes(reason)?reason:'other'));
-  }
+    const marker=task.status+':'+task.steps+':'+reason;
+    if(loggedStops.get(id)===marker)return;
+    loggedStops.set(id,marker);
+    if(loggedStops.size>128)loggedStops.delete(loggedStops.keys().next().value);
+    log('task.'+task.status,prefix+' reason='+(['unconfirmed','word_review','save','complete','blocked','interrupted','cycle','access','network','io','space','busy','throttle','input','source','vision','format'].includes(reason)?reason:'other')+(task.pending?' code=PP_UNCONFIRMED':''));
+  }else loggedStops.delete(id);
 }
 const extensions = ['pdf','txt','md','markdown','html','htm','csv','tsv','json','yaml','yml','xml','log','tex','rtf','doc','docx','docm','xls','xlsx','xlsm','ppt','pptx','pptm','odt','ods','odp','epub','png','jpg','jpeg','webp','gif','bmp','tif','tiff'];
 extensions.push('wps','wpt','et','ett','dps','dpt','uot','uos','uop','uof','ofd','xps','oxps','fodt','fods','fodp','fodg','odg','otg','odm','odi','oth','msg');

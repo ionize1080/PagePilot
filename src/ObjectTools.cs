@@ -121,8 +121,41 @@ namespace PagePilot {
    }
   }
   internal static string Hash(dynamic doc)=>WordSnapshot.Digest((object)doc,FlatOpc((object)doc));
+  // Proofing and pagination can split a text run at punctuation without
+  // changing any characters or formatting. Only coalesce plain, identical
+  // siblings. Fields, breaks, drawings, bookmarks and revisions are barriers.
+  static void JoinProofingRuns(XDocument xml,XNamespace word){
+   var run=word+"r";var props=word+"rPr";var text=word+"t";
+   var space=XNamespace.Xml+"space";
+   XElement PlainText(XElement r){
+    if(r.Name!=run||r.HasAttributes||!(r.LastNode is XElement t)||t.Name!=text||t.HasElements||
+       (t.HasAttributes&&t.Attributes().Any(a=>a.Name!=space)))return null;
+    if(t.PreviousNode!=null&&(!(t.PreviousNode is XElement p)||p.Name!=props||p.PreviousNode!=null||
+       p.Element(word+"rPrChange")!=null))return null;
+    return t;
+   }
+   foreach(var paragraph in xml.Descendants(word+"p")){
+    for(var r=paragraph.FirstNode as XElement;r!=null;r=r.NextNode as XElement){
+     if(r.Name!=run||!(r.NextNode is XElement sibling)||sibling.Name!=run)continue;
+     var t=PlainText(r);
+     if(t==null)continue;
+     StringBuilder joined=null;
+     while(r.NextNode is XElement next&&PlainText(next) is XElement part&&XNode.DeepEquals(t.PreviousNode,part.PreviousNode)){
+      if(joined==null)joined=new StringBuilder(t.Value);
+      joined.Append(part.Value);next.Remove();
+     }
+     if(joined!=null){
+      t.Value=joined.ToString();
+      t.SetAttributeValue(space,joined.Length>0&&(char.IsWhiteSpace(joined[0])||char.IsWhiteSpace(joined[joined.Length-1]))?"preserve":null);
+     }
+    }
+   }
+  }
   internal static string Canonical(string raw){
    var xml=XDocument.Parse(raw);string w="http://schemas.openxmlformats.org/wordprocessingml/2006/main",w14="http://schemas.microsoft.com/office/word/2010/wordml";
+   // Reading a chart range after reopening a document can materialize
+   // Word's current view zoom. Other settings and layout remain significant.
+   foreach(var zoom in xml.Descendants(XName.Get("settings",w)).Elements(XName.Get("zoom",w)).ToList())zoom.Remove();
    // Background pagination inserts lastRenderedPageBreak while the user is
    // idle. Explicit w:br, pageBreakBefore and section properties stay hashed.
    foreach(var e in xml.Descendants().Where(x=>x.Name.NamespaceName==w&&
@@ -140,6 +173,7 @@ namespace PagePilot {
    XNamespace c16="http://schemas.microsoft.com/office/drawing/2014/chart";
    foreach(var id in xml.Descendants(c16+"uniqueId").Where(e=>e.Ancestors(chart+"dPt").Any()).Attributes("val"))
     if(Guid.TryParseExact(id.Value,"B",out _))id.Value=id.Value.Substring(0,9)+"}";
+   JoinProofingRuns(xml,w);
    using(new WordTiming("snapshot.xlsx"))NormalizeChartTimes(xml);
    return xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
   }
@@ -312,7 +346,7 @@ namespace PagePilot {
      using(new WordTiming("objects.reference"))referenceHash=ReferenceHash(doc);
     var digest=host.Serving?WordSnapshot.Post((object)doc,FlatOpc((object)doc)):
      System.Threading.Tasks.Task.FromResult(Hash((object)doc));
-    host.Observed((object)doc,digest,true);
+    host.Observed(digest);
     if(tickets.Count+issued.Count>256)tickets.Clear();
     foreach(var pair in issued){pair.Value.Digest=digest;pair.Value.ReferenceHash=referenceHash;tickets[pair.Key]=pair.Value;}
    }

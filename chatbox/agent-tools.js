@@ -25,7 +25,7 @@ const pagepilotAgentTools = (() => {
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v);
   const reads = new Set([...pagepilotReadOnly,'workspace_list','workspace_find','workspace_read','workspace_read_batch','workspace_outline',
     'workspace_search','workspace_grep','workspace_view','workspace_excel_read','workspace_excel_info']);
-  const composition=new Set(['word_live_add_table','word_live_format_table','word_live_insert_paragraphs',
+  const composition=new Set(['word_live_format_text','word_live_add_table','word_live_format_table','word_live_insert_paragraphs',
     'pagepilot_table_layout','pagepilot_text_layout','pagepilot_export_pdf']);
   const core = ['workspace_list','workspace_find','workspace_grep','pagepilot_capabilities','pagepilot_context','workspace_read',
     'workspace_read_batch','workspace_search','workspace_view','pagepilot_view','workspace_outline','workspace_excel_info',
@@ -299,6 +299,22 @@ const pagepilotAgentTools = (() => {
       if (!source) return args;
       return { ...args, file_id: source.id, expected_revision: args.expected_revision || source.revision };
     }
+    function mergeSource(value) {
+      if(typeof value!=='string'||/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(value))return value;
+      const path=value.replaceAll('\\','/').toLowerCase();
+      if(path.startsWith('ppref:')||path.split('/').includes('..'))throw Error('请使用当前工作区的 F 编号或完整 DOCX 文件路径。');
+      const matches=state.sources.filter(f=>{
+        if(f.ref===value||f.id===value)return true;
+        const parent=state.folders?.find(g=>g.ref===f.origin);
+        return f.name?.toLowerCase()===path||parent&&(parent.name+'/'+f.name).toLowerCase()===path;
+      });
+      if(!matches.length&&!state.sources.length&&/\.docx$/i.test(path))return value;
+      if(matches.length!==1||!matches[0].revision||!/\.docx$/i.test(matches[0].name))
+        throw Error('请先用 workspace_list 列出源目录，再按顺序指定唯一的 DOCX 文件编号（如 F1、F2）。');
+      const source=matches[0];
+      source.used=true;
+      return 'ppref:'+state.workspace+':'+source.revision+':'+source.id;
+    }
     async function execute(key, args, options, sections) {
       signal.throwIfAborted();
       const name = label(key);
@@ -329,6 +345,8 @@ const pagepilotAgentTools = (() => {
       }
       if (key.startsWith(word)) {
         const doc = await run.boundWord();
+        if(name==='merge_documents'&&Array.isArray(args.source_filenames))
+          args={...args,source_filenames:args.source_filenames.map(mergeSource)};
         if(run.wordCheckDue&&name!=='pagepilot_context'){
           await run.verifyWord();
           run.wordCheckDue=false;
@@ -348,7 +366,11 @@ const pagepilotAgentTools = (() => {
             args=rest;
           }
           const pos=state.wordCursor;
-          args={...args,count:Math.min(80,args.count||40),max_chars:Math.min(args.max_chars||12000,Math.max(512,Math.floor(budget.window*.28)))};
+          if(args.start===0&&!args.offset)args.start=1;
+          if((args.start!=null&&(!Number.isInteger(args.start)||args.start<1))||
+              (args.offset!=null&&(!Number.isInteger(args.offset)||args.offset<0)))
+            throw Error('段号 start 从 1 开始，offset 从 0 开始。请用上次返回的 nextStart、nextOffset。');
+          args={...args,count:Math.max(1,Math.min(80,args.count||40)),max_chars:Math.max(128,Math.min(60000,args.max_chars||12000,Math.max(512,Math.floor(budget.window*.28))))};
           if(pos?.more&&pos.revision&&args.start===pos.nextStart&&(args.start>1||args.offset)){
             args.expected_revision ||= pos.revision;
             args.offset ??=pos.nextOffset;
@@ -407,8 +429,16 @@ const pagepilotAgentTools = (() => {
         throw Error('恢复后必须先重新读取 pagepilot_context 并核对已写入内容。');
       const signature = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint([key,args])))),
         b => b.toString(16).padStart(2,'0')).join('');
-      if (state.actions.some(a => a.signature === signature && !a.status.startsWith('error')))
-        throw Error('本任务已调用过相同的写入，请先核对文件，不能自动重放。');
+      const inPlace=key===word+'word_live_save'&&!args.save_as;
+      const duplicate=state.actions.findLast(a=>a.signature===signature&&!a.status.startsWith('error'));
+      if(duplicate){
+        // A confirmed save only covers that version. Require a fresh dirty
+        // flag on the same open document. Save As and lost receipts stay locked.
+        if(!inPlace||duplicate.verified!==true||duplicate.status!=='saved'||(await run.boundWord()).saved!==false){
+          if(inPlace)state.blockedSaveStep=state.steps;
+          throw Error('本任务已调用过相同的写入，请先核对文件，不能自动重放。');
+        }
+      }
       const record = { name, step: state.steps, sections, signature, status: 'pending' };
       if (key.startsWith(word)) run.emptyRanges.clear();
       state.pending = record;
@@ -443,6 +473,27 @@ const pagepilotAgentTools = (() => {
           if(['pagepilot_replace_batch','pagepilot_remove_header_lines'].includes(name)&&
              (value?.status!=='completed'||value.count!==(name==='pagepilot_replace_batch'?args.replacements:args.targets)?.length))
             throw Error('[PP_UNCONFIRMED] Word 未返回完整的批量修改回执。');
+          if(name==='word_live_save'&&value?.status!=='exported'){
+            const current=await run.identity();
+            const rebound=!inPlace&&value?.verified===true&&value?.id===run.doc?.id&&
+              current?.path===value?.path&&value?.saved_as?.toLowerCase()===current?.path?.toLowerCase();
+            if(value?.success!==true||!current||current.id!==run.doc?.id||current.saved!==true||
+                (inPlace?current.path!==run.doc.path:!rebound))
+              throw Error('[PP_UNCONFIRMED] Word 未确认保存当前文档，请先核对。');
+            if(rebound){
+              run.doc=current;
+              state.document=current.path;
+              state.lastWordRead=undefined;
+            }
+            value={...value,status:'saved',saved:true,verified:true};
+            record.verified=true;
+            state.wordSave={step:state.steps,saved:true};
+          }else if(/^(word_live_|pagepilot_)/.test(name)&&!['word_live_save','pagepilot_export_pdf','pagepilot_set_navigation'].includes(name)){
+            state.wordEdited=true;
+            if(state.wordSave)state.wordSave.saved=false;
+            if(state.wordSave&&value&&typeof value==='object'&&!Array.isArray(value))
+              value={...value,save_check:'An earlier save does not cover new edits. If the user requested a saved document, call word_live_save again after the last change and check saved.'};
+          }
         }
         record.status = value?.status || (value?.saved === true ? 'saved' : 'returned; verify result');
         if(name==='merge_documents'&&value?.operation===name&&value?.verified===true&&value?.saved===true)
@@ -462,6 +513,7 @@ const pagepilotAgentTools = (() => {
         }
         if(key.startsWith(word)){
           state.wordCursor=null;run.emptyRanges.clear();run.inspected=false;
+          if(value?.revision&&composition.has(name))record.revision=value.revision;
           if(name==='pagepilot_replace_batch'||name==='pagepilot_remove_header_lines')record.count=value.count;
           if(name==='word_live_replace_text'&&value?.success===true&&value.replacements>0){
             record.count=value.replacements;record.status='completed';
@@ -484,7 +536,8 @@ const pagepilotAgentTools = (() => {
           if(rejection==='DENIED')run.deniedWord=true;
           // Invalid composition arguments fail at validation, before any
           // mutation. Preserve genuine revision barriers and rollback checks.
-          else if(!['track_replace','search_and_replace','merge_documents'].includes(name)&&
+          else if(!(name==='word_live_save'&&['SAVE_PATH','FILE_INVALID','FILE_EXISTS'].includes(rejection))&&
+                  !['track_replace','search_and_replace','merge_documents'].includes(name)&&
                   !(composition.has(name)&&['INVALID','ARGUMENTS','UNSUPPORTED'].includes(rejection))){
             const failed=name==='pagepilot_replace_batch'&&Number(message.match(/@(\d+)$/)?.[1]);
             if(failed)record.item=failed;
@@ -791,7 +844,9 @@ const pagepilotAgentTools = (() => {
         if(value==null||typeof value!=='object')return {type:'json',value:value??null};
         return tool.toModelOutput(part);
       }}:{};
-      if(key===word+'merge_documents')tool={...tool,description:'Merge 2–500 closed DOCX files in source_filenames order, keeping editable content. Use a NEW target_filename. First document sets the theme. add_page_breaks starts each document on a new page. Do not repeat a completed merge.'};
+      if(key===word+'word_live_save')tool={...tool,description:'Save after the last edit when requested. Omit filename. For an untitled document use save_as with a NEW absolute filename. For Save As on a local file, a relative destination resolves beside that document. Do not overwrite existing destinations. A PDF export does not save the editable document.'};
+      if(key===word+'merge_documents')tool={...tool,description:'Merge 2–500 closed DOCX files in source_filenames order, keeping editable content. Use F refs from workspace_list in source_filenames, or absolute paths. Give a NEW target_filename beside the active document, which stays unchanged. Report the resulting path and any omitted external settings. First document sets the theme. add_page_breaks starts each document on a new page. Do not repeat a completed merge.'};
+      if(key===word+'word_live_format_text')tool={...tool,description:'Format by start/end offsets OR 1-based start_paragraph and optional end_paragraph. style_name accepts Heading 1..9 or 标题 1..9, Normal, Title, Subtitle, Caption or exact local names. Apply headings only to body paragraphs outside tables. Check the returned style and verified receipt.'};
       if(key===word+'word_live_insert_paragraphs')tool={...tool,description:'Insert 1..256 plain strings, one per paragraph. Omit filename for bound Word. Append with position="end" and NO target, or use before/after with target_paragraph_index (context index MINUS ONE) or target_text, never both. Styles: Normal, Heading 1..9, Title, Subtitle, Caption or exact local name. Recheck before editing.'};
       wrapped[key] = { ...tool, ...scopedSchema(key,tool), ...adapter, execute: async (args, options) => {
         if(light){light=false;previous=null;}

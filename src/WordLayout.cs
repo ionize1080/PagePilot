@@ -6,6 +6,100 @@ using Args=System.Collections.Generic.Dictionary<string,object>;
 
 namespace PagePilot {
  internal static partial class WordComposition {
+  // Run the complete formatting request in the same approved undo group.
+  // In particular, resolve Heading N by built-in ID, never by English name.
+  static Plan FormatText(dynamic doc,Args a){
+   int start,end;
+   string label;
+   if(a.ContainsKey("start_paragraph")){
+    int first=Int(a,"start_paragraph"),last=Int(a,"end_paragraph",first);
+    Require(!a.ContainsKey("start")&&!a.ContainsKey("end")&&first>0&&last>=first&&last<=(int)doc.Paragraphs.Count);
+    start=doc.Paragraphs[first].Range.Start;end=doc.Paragraphs[last].Range.End;
+    label="para "+first+"-"+last;
+   }else{
+    start=Int(a,"start",-1);end=Int(a,"end",-1);
+    Require(!a.ContainsKey("end_paragraph")&&start>=0&&end>start&&end<=(int)doc.Content.End);
+    label=start+"-"+end;
+   }
+   dynamic range=doc.Range(start,end);
+   Require((int)range.Start==start&&(int)range.End==end);
+   var changes=new List<Action>();
+   var checks=new List<Func<bool>>();
+   void Edit(Action apply,Func<bool> verify){changes.Add(apply);checks.Add(verify);}
+   var meta=new Args{{"range",label},{"document",(string)doc.Name},{"tracked",Flag(a,"track_changes")||(bool)doc.TrackRevisions}};
+   if(a.ContainsKey("style_name")){
+    string name=Str(a,"style_name");
+    Require(!string.IsNullOrWhiteSpace(name)&&Plain(name)&&name.Length<=253);
+    object resolved=ParagraphStyle(doc,name);
+    bool paragraph=resolved is int||(int)((dynamic)resolved).Type==1;
+    bool heading=resolved is int id?id<=-2&&id>=-10:paragraph&&(int)((dynamic)resolved).ParagraphFormat.OutlineLevel<10;
+    if(heading&&(int)range.Tables.Count>0)throw new NotSupportedException();
+    int count=range.Paragraphs.Count;
+    Require(count>0&&count<=10000);
+    bool keep=Flag(a,"preserve_direct_formatting");
+    string local=null;
+    Edit(()=>{
+     dynamic style=resolved is int builtIn?doc.Styles[builtIn]:resolved;
+     local=style.NameLocal;
+     meta["style_name"]=local;
+     if(!paragraph){range.Style=style;return;}
+     for(int i=1;i<=count;i++){
+      dynamic p=range.Paragraphs[i];
+      dynamic font=keep?p.Range.Font.Duplicate:null,format=keep?p.Format.Duplicate:null;
+      p.Style=style;
+      if(keep){
+       p.Range.Font=font;
+       p.Format.Alignment=format.Alignment;p.Format.SpaceBefore=format.SpaceBefore;p.Format.SpaceAfter=format.SpaceAfter;
+       p.Format.LineSpacingRule=format.LineSpacingRule;
+       if((int)format.LineSpacingRule>=3)p.Format.LineSpacing=format.LineSpacing;
+      }
+     }
+    },()=>{
+     if(!paragraph)return (string)range.Style.NameLocal==local;
+     if((int)range.Paragraphs.Count!=count)return false;
+     for(int i=1;i<=count;i++)
+      if((string)range.Paragraphs[i].Style.NameLocal!=local)return false;
+     return true;
+    });
+   }
+   void Switch(string key,Action<int> write,Func<int> read,int yes=-1){
+    if(!a.ContainsKey(key))return;
+    int n=Flag(a,key)?yes:0;
+    Edit(()=>write(n),()=>read()==n);
+   }
+   Switch("bold",x=>range.Font.Bold=x,()=>(int)range.Font.Bold);
+   Switch("italic",x=>range.Font.Italic=x,()=>(int)range.Font.Italic);
+   Switch("underline",x=>range.Font.Underline=x,()=>(int)range.Font.Underline,1);
+   Switch("strikethrough",x=>range.Font.StrikeThrough=x,()=>(int)range.Font.StrikeThrough);
+   Switch("page_break_before",x=>range.ParagraphFormat.PageBreakBefore=x,()=>(int)range.ParagraphFormat.PageBreakBefore);
+   if(a.ContainsKey("font_name")){
+    string font=Str(a,"font_name");Require(Plain(font)&&font.Length>0&&font.Length<=64);
+    Edit(()=>range.Font.Name=font,()=>string.Equals((string)range.Font.Name,font,StringComparison.OrdinalIgnoreCase));
+   }
+   if(a.TryGetValue("font_size",out object size)){
+    float n=Num(size,1,1638);Require(n*2==Math.Round(n*2));
+    Edit(()=>range.Font.Size=n,()=>Math.Abs((float)range.Font.Size-n)<.01f);
+   }
+   if(a.ContainsKey("font_color")){
+    string color=Str(a,"font_color");
+    Require(Regex.IsMatch(color,@"\A#?[A-Fa-f0-9]{6}\z"));color=color.TrimStart('#');
+    int n=int.Parse(color.Substring(4,2)+color.Substring(2,2)+color.Substring(0,2),NumberStyles.HexNumber);
+    Edit(()=>range.Font.Color=n,()=>(int)range.Font.Color==n);
+   }
+   if(a.ContainsKey("highlight_color")){
+    int n=Int(a,"highlight_color");Require(n>=0&&n<=16);
+    Edit(()=>range.HighlightColorIndex=n,()=>(int)range.HighlightColorIndex==n);
+   }
+   if(a.ContainsKey("paragraph_alignment")){
+    int n=Choice(Str(a,"paragraph_alignment"),"left","center","right","justify");
+    Edit(()=>range.ParagraphFormat.Alignment=n,()=>(int)range.ParagraphFormat.Alignment==n);
+   }
+   Require(changes.Count>0);
+   return new Plan{Metadata=meta,Apply=()=>{
+    foreach(var change in changes)change();
+    foreach(var check in checks)Require(check());
+   }};
+  }
   // Preserve Word's own units. A character is not a fixed number of points.
   // Convert only physical lengths, rounded to a Word twip.
   static (float value,string unit) Measure(string input){

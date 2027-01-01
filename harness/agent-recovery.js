@@ -33,6 +33,10 @@ const pagepilotRecovery=(()=>{
       const find=/^\[PP_NO_COMMIT\] WORD_(FIND_INPUT|TRACKING)$/.exec(frame);
       if(find)return find[1];
     }
+    if(name==='word_live_save'){
+      const save=/^\[PP_NO_COMMIT\] WORD_(SAVE_PATH|FILE_INVALID|FILE_EXISTS)$/.exec(frame);
+      if(save)return save[1];
+    }
     if(name==='merge_documents'){
       const file=/^\[PP_NO_COMMIT\] WORD_(FILE_(?:INVALID|CHANGED|BUSY|TRACKED|EXISTS|COMPLEX|LIMIT))$/.exec(frame);
       if(file)return file[1];
@@ -54,7 +58,7 @@ const pagepilotRecovery=(()=>{
     const msg=list.map(e=>[e.name,e.code,clean(e)].join(' ')).join(' ');
     const code=Number(list.map(e=>e.statusCode??e.status??e.response?.status).find(c=>Number.isInteger(Number(c)))||
       msg.match(/(?:HTTP(?: status)?|status(?: code)?|ApiError)[\s:=(]+([45]\d\d)\b/i)?.[1]);
-    if(/\[PP_NO_COMMIT\] WORD_(FILE_|FIND_INPUT|TRACKING)/.test(msg))return 'input';
+    if(/\[PP_NO_COMMIT\] WORD_(FILE_|SAVE_PATH|FIND_INPUT|TRACKING)/.test(msg))return 'input';
     if(/\[PP_NO_COMMIT\] WORD_DENIED|User denied this operation/i.test(msg))return 'canceled';
     if(/\[PP_NO_COMMIT\] WORD_(CHANGED|STALE_HANDLE)|Document or selection changed during approval/i.test(msg))return 'changed';
     if(/\[PP_NO_COMMIT\] WORD_(INVALID|UNSUPPORTED|OVERLAP|AMBIGUOUS|ROLLED_BACK|LINKED|OBJECT_INVALID|PROTECTED|UNDO_BUSY|ARGUMENTS|PREFLIGHT)/.test(msg))return 'input';
@@ -168,6 +172,8 @@ const pagepilotRecovery=(()=>{
     const message=clean(error),name=tool.split('__').at(-1);
     const code=!pending&&wordRejection(error,name);
     if(code){
+      if(name==='word_live_save'&&['SAVE_PATH','FILE_INVALID','FILE_EXISTS'].includes(code))
+        return {type:'input',message:'文档未保存。请用 save_as 指定有权写入的新文件绝对路径，避免覆盖已有文件。'};
       if(name==='merge_documents'){
         const detail={FILE_BUSY:'原文件被占用或目标不可写',FILE_CHANGED:'审批后来源已改变',
           FILE_COMPLEX:'节设置、外链或文档结构无法无损合并',FILE_TRACKED:'文件受保护',
@@ -186,6 +192,7 @@ const pagepilotRecovery=(()=>{
       if(['INVALID','UNSUPPORTED'].includes(code)){
         const reason={
           word_live_insert_paragraphs:'追加用 position=end 且省略定位参数。前插或后插用从 0 开始的段号或唯一目标文字。省略 filename。每项一段，样式可用 Normal、Heading 1–9、Title、Subtitle 或 Caption。',
+          word_live_format_text:'请用从 1 开始的 start_paragraph 或字符范围 start/end。标题样式只能用于表外正文。内置样式可用 Heading 1–9、标题 1–9 或 Normal，自定义样式必须使用当前文档中的准确名称。',
           word_live_add_table:'检查 rows、cols 和二维 data 的大小，position 用 end、start 或表格外的字符偏移。autofit 用 window、content 或 fixed。',
           word_live_format_table:'重新读取表格，核对从 1 开始的表号、行列及样式。合并表避免指定整列宽度。',
           pagepilot_table_layout:'核对物理单元格、标题行数和公式目标。公式只写入空单元格。',

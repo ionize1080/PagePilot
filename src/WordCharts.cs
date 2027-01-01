@@ -9,6 +9,7 @@ using Args=System.Collections.Generic.Dictionary<string,object>;
 
 namespace PagePilot {
  internal static partial class WordFigures {
+  const int MaxPoints=1024, MaxSeries=16;
   static readonly Dictionary<string,int> ChartTypes=new Dictionary<string,int>{
    {"column",51},{"line",4},{"bar",57},{"pie",5},{"stacked_column",52},{"stacked_bar",58},
    {"doughnut",-4120},{"scatter",-4169},{"area",1},{"combo",51}
@@ -19,11 +20,11 @@ namespace PagePilot {
   internal static object ChartSchema()=>new{
    types=ChartTypes.Keys,
    properties="Use kind=chart_schema for extended attributes. Write chart_format parameters.properties, then inspect kind=chart with scope.chart_properties to read specific keys.",
-   data="categories: 1..256 strings (scatter: numeric X values), series: 1..8 {name,values,...style}. Pie: one series. Combo: columns on primary axis, last series line on secondary axis.",
+   data="categories: 1..1024 strings (scatter: numeric X values), series: 1..16 {name,values,...style}. Pie: one series. Combo: columns on primary axis, last series line on secondary axis.",
    chart_format="On create or edit: title, chart_style (1..48), legend_position (bottom/top/left/right/none), x_axis, y_axis, secondary_y_axis, data_labels, label_format, percentage, series. For edit, series=[{index,...style}] (1-based).",
    axis="Object with title, gridlines (bool), number_format, min, max, major_unit. Scale only on value or scatter X axes. Empty title removes it.",
-   series_style="index, fill_color and line_color (#RRGGBB), data_labels (bool), label_format (e.g. 0.00), percentage (pie/doughnut shares).",
-   series_set="index, name, values and categories, optionally style fields. For an inline chart created with Rust in this session, update several same-size series at once with {categories,series:[{index,name,values,...style}]}. Use all indices to change shared categories. Reinspect after editing."
+   series_style="index, fill_color and line_color (#RRGGBB), data_labels (bool), label_position (outside_end, inside_end, inside_base, center, above, below, left, right, best_fit as applicable), label_format, percentage (pie/doughnut shares).",
+   series_set="index, name, values and categories, optionally style fields. On verified PagePilot inline charts, including reopened charts with unchanged workbooks, use {categories,series:[{index,name,values,...style}]}. Supply every series to change shared categories or point count. Reinspect after editing."
   };
   static double ChartNumber(object x){
    Require(x is int||x is long||x is double||x is decimal||x is float);
@@ -105,7 +106,10 @@ namespace PagePilot {
     if(!string.IsNullOrEmpty(title))Require((string)axis.AxisTitle.Text==title);
    };
   }
-  const string LabelKeys="data_labels label_format percentage";
+  const string LabelKeys="data_labels label_format label_position percentage";
+  static readonly Dictionary<string,int> LabelPositions=new Dictionary<string,int>{
+   {"above",0},{"below",1},{"outside_end",2},{"inside_end",3},{"inside_base",4},
+   {"center",-4108},{"left",-4131},{"right",-4152},{"best_fit",5}};
   const string StyleKeys="fill_color line_color "+LabelKeys;
   static Action<dynamic> SeriesStyle(Args p,int type){
    int? fill=p.ContainsKey("fill_color")?RGB(p["fill_color"]):(int?)null;
@@ -113,7 +117,8 @@ namespace PagePilot {
    bool? labels=p.ContainsKey("data_labels")?(bool)p["data_labels"]:(bool?)null;
    bool? percent=p.ContainsKey("percentage")?(bool)p["percentage"]:(bool?)null;
    string format=p.ContainsKey("label_format")?Text(p["label_format"]):null;
-   if(percent.HasValue||format!=null){Require(labels!=false);labels=true;}
+   int? position=p.ContainsKey("label_position")?LabelPositions[(string)p["label_position"]]:(int?)null;
+   if(percent.HasValue||format!=null||position.HasValue){Require(labels!=false);labels=true;}
    if(percent.HasValue)Require(type==5||type==-4120);
    return s=>{
     if(fill.HasValue){
@@ -125,11 +130,20 @@ namespace PagePilot {
      Require(((int)l.ForeColor.RGB&0xffffff)==line.Value);
     }
     if(labels.HasValue){
-     s.HasDataLabels=labels.Value;
+     bool previously=(bool)s.HasDataLabels;
+     if(previously!=labels.Value)s.HasDataLabels=labels.Value;
      if(labels.Value){
       dynamic d=s.DataLabels();
       if(percent.HasValue){d.ShowPercentage=percent.Value;d.ShowValue=!percent.Value;}
       if(format!=null){d.NumberFormatLinked=false;d.NumberFormat=format;}
+      if(position.HasValue){d.Position=position.Value;Require((int)d.Position==position.Value);}
+      else if(!previously){
+       int actual=(int)s.ChartType;
+       try{
+        if(actual==51||actual==57)d.Position=2;
+        if(actual==4||actual==-4169)d.Position=0;
+       }catch(COMException){} // Preserve Word's default for unsupported variants.
+      }
      }
      Require((bool)s.HasDataLabels==labels.Value);
     }
@@ -181,8 +195,16 @@ namespace PagePilot {
   sealed class OwnedChart {
    public object Inline,Chart;
    public ChartPackage Package;
+   public bool Reopened;
   }
   static readonly ConditionalWeakTable<object,List<OwnedChart>> CreatedCharts=new ConditionalWeakTable<object,List<OwnedChart>>();
+  static readonly ConditionalWeakTable<object,OwnedChart> InspectedCharts=new ConditionalWeakTable<object,OwnedChart>();
+  static object Anchor(object inline){
+   object chart=((dynamic)inline).Chart;
+   InspectedCharts.Remove(chart);
+   InspectedCharts.Add(chart,new OwnedChart{Inline=inline,Chart=chart});
+   return chart;
+  }
   static void RememberChart(object doc,object inline,object chart,ChartPackage package){
    var charts=CreatedCharts.GetOrCreateValue(doc);
    if(charts.Count>=128)charts.RemoveAt(0);
@@ -194,7 +216,7 @@ namespace PagePilot {
    readonly Dictionary<int,OwnedChart> positions=new Dictionary<int,OwnedChart>();
    int? cursor;
    internal object Resolve(object doc,dynamic inline){
-    if(!CreatedCharts.TryGetValue(doc,out var charts))return inline.Chart;
+    if(!CreatedCharts.TryGetValue(doc,out var charts))return Anchor((object)inline);
     dynamic target=inline.Range;
     if((int)target.StoryType!=1)return inline.Chart;
     int pos=target.Start;
@@ -216,7 +238,7 @@ namespace PagePilot {
       }
      }catch(COMException){positions.Remove(pos);}
     }
-    return inline.Chart;
+    return Anchor((object)inline);
    }
   }
   sealed class SeriesChange {
@@ -227,12 +249,12 @@ namespace PagePilot {
   }
   static Action EditSeriesBatch(object document,OwnedChart owner,int type,int count,Args p){
    Keys(p,"categories series");
-   Require(owner?.Package!=null&&count>=1&&count<=8&&!(bool)((dynamic)document).TrackRevisions);
+   Require(owner?.Package!=null&&count>=1&&count<=MaxSeries&&!(bool)((dynamic)document).TrackRevisions);
    dynamic chart=owner.Chart;
    Require(!(bool)chart.ChartData.IsLinked);
    var labels=Categories(p,type==-4169);
    var input=(ArrayList)p["series"];
-   Require(input.Count>=1&&input.Count<=count&&labels.Length>=1&&labels.Length<=256);
+   Require(input.Count>=1&&input.Count<=count&&labels.Length>=1&&labels.Length<=MaxPoints);
    var seen=new HashSet<int>();
    var changes=new List<SeriesChange>();
    foreach(Args item in input){
@@ -241,7 +263,7 @@ namespace PagePilot {
     Require(i>=1&&i<=count&&seen.Add(i));
     dynamic original=chart.SeriesCollection(i);
     var data=Numbers(item);
-    Require(data.Length==labels.Length&&Points((object)original.Values).Length==data.Length);
+    Require(data.Length==labels.Length&&(input.Count==count||Points((object)original.Values).Length==data.Length));
     if(input.Count!=count)Require(SameLabels((object)original.XValues,labels));
     changes.Add(new SeriesChange{Index=i,Name=item.ContainsKey("name")?Label(item["name"]):(string)original.Name,
      Data=data,ApplyStyle=SeriesStyle(item,type)});
@@ -267,6 +289,16 @@ namespace PagePilot {
     return ()=>format(chart);
    }
    var owner=CreatedCharts.TryGetValue((object)doc,out var charts)?charts.FirstOrDefault(x=>ReferenceEquals(x.Chart,(object)chart)):null;
+   if(operation=="series_set"&&owner==null&&InspectedCharts.TryGetValue((object)chart,out var inspected)&&
+       count>=1&&count<=MaxSeries&&!(bool)chart.ChartData.IsLinked&&!(bool)doc.TrackRevisions){
+    var matched=ChartPackage.Recognize(inspected,type,count);
+    if(matched!=null){
+     inspected.Package=matched;
+     RememberChart((object)doc,inspected.Inline,inspected.Chart,matched);
+     owner=CreatedCharts.GetOrCreateValue((object)doc).Last();
+     owner.Reopened=true;
+    }
+   }
    if(operation=="series_set"&&p.ContainsKey("series"))return EditSeriesBatch((object)doc,owner,type,count,p);
    int index=p.ContainsKey("index")?(int)p["index"]:1;
    Require(index>0&&index<=count+(operation=="series_set"?1:0));
@@ -280,14 +312,26 @@ namespace PagePilot {
    var data=Numbers(p);var labels=Categories(p,type==-4169);
    Require(data.Length>=1&&data.Length==labels.Length&&data.Length<=10000);
    string name=p.ContainsKey("name")?Label(p["name"]):index<=count?(string)chart.SeriesCollection(index).Name:"Series";
-   bool updateSheet=owner!=null&&index<=count&&count<=8&&Points((object)chart.SeriesCollection(index).Values).Length==data.Length&&
+   // A literal COM array here would sever the series' workbook formula.
+   // Rebuild the source and cache together or reject before a partial edit.
+   if(owner?.Package!=null){
+    Require(data.Length<=MaxPoints&&(index<=count||owner.Package.CanAppend));
+    if(count>1||index>count)Require(SameLabels((object)chart.SeriesCollection(1).XValues,labels));
+    var update=new SeriesChange{Index=index,Name=name,Data=data};
+    return ()=>{
+     Require(owner.Package.Update((object)doc,owner,count,new[]{update},labels));
+     dynamic updated=((dynamic)owner.Chart).SeriesCollection(index);
+     style(updated);
+     VerifySeries(updated,name,data,labels);
+     ObjectTools.Hash(doc);
+    };
+   }
+   bool updateSheet=owner!=null&&index<=count&&count<=MaxSeries&&Points((object)chart.SeriesCollection(index).Values).Length==data.Length&&
     (count==1||SameLabels((object)chart.SeriesCollection(index).XValues,labels));
    return ()=>{
     dynamic s;
-    var change=new SeriesChange{Index=index,Name=name,Data=data};
-    if(updateSheet&&owner.Package!=null&&owner.Package.Update((object)doc,owner,count,new[]{change},labels)){
-     chart=owner.Chart;
-    }else if(updateSheet){
+    if(updateSheet){
+     Require(!owner.Reopened);
      owner.Package=null;
      s=chart.SeriesCollection(index);
      // Keep the range formulas. Replacing them with literal arrays on
@@ -340,6 +384,10 @@ namespace PagePilot {
      Read("fill_color",()=>Hex((int)s.Format.Fill.ForeColor.RGB));Read("line_color",()=>Hex((int)s.Format.Line.ForeColor.RGB));
      if(item.TryGetValue("data_labels",out var enabled)&&Equals(enabled,true)){
       Read("label_format",()=>(string)s.DataLabels().NumberFormat);
+      Read("label_position",()=>{
+       int pos=(int)s.DataLabels().Position;
+       return LabelPositions.FirstOrDefault(p=>p.Value==pos).Key;
+      });
       if(item.TryGetValue("type",out var t)&&(Equals(t,5)||Equals(t,-4120)))Read("percentage",()=>(bool)s.DataLabels().ShowPercentage);
      }
     }

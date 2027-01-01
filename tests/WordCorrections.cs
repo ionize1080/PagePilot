@@ -19,6 +19,9 @@ class WordCorrections {
   bool live=args.Contains("--qwen-live"),headers=args.Contains("--headers"),large=args.Contains("--large");
   if(large&&!args.Contains("--compose"))throw new ArgumentException();
   bool compose=args.Contains("--compose"),merged=args.Contains("--merged"),drawing=args.Contains("--draw");
+  bool repair=args.Contains("--repair"),tables=args.Contains("--tables")||repair,reopen=args.Contains("--reopen");
+  if(reopen&&(!compose||args.Length!=2))throw new ArgumentException();
+  if(tables&&(!compose||args.Length!=2))throw new ArgumentException();
   bool burst=args.Contains("--burst"),stress=args.Contains("--stress")||burst,charts=args.Contains("--charts")||stress,batch=args.Contains("--batch");
   if((charts||batch)&&(!compose||live||drawing||merged||charts&&batch))throw new ArgumentException();
   if(compose&&(headers||live&&merged)||drawing&&(!compose||live||merged))throw new ArgumentException();
@@ -103,7 +106,23 @@ class WordCorrections {
      dynamic grid=doc.Tables.Add(r,1,1);grid.Borders.Enable=1;grid.Cell(1,1).Range.Text="Keep";
     }
     }
-    if(!live)doc.SaveAs2(Path.Combine(qa,"proof.docx"),16,AddToRecentFiles:false);
+    if(reopen){
+     doc.Close(0);
+     var fixture=Path.GetFullPath(Environment.GetEnvironmentVariable("PP_CHART_FIXTURE"));
+     if(!fixture.StartsWith(Path.GetFullPath(".temp")+Path.DirectorySeparatorChar+"word-corrections-",StringComparison.OrdinalIgnoreCase)||
+         Path.GetFileName(fixture)!="proof.docx")throw new ArgumentException("Use a synthetic test chart");
+     var copy=Path.Combine(qa,"proof.docx");
+     File.Copy(fixture,copy);
+     doc=word.Documents.Open(copy,ReadOnly:false,AddToRecentFiles:false);
+    }else if(repair){
+     doc.Close(0);
+     var source=Path.GetFullPath(Environment.GetEnvironmentVariable("PP_VNC_SUITE1"));
+     if(!source.StartsWith(Path.GetFullPath(".temp")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||
+        Path.GetFileName(source)!="s1.docx")throw new ArgumentException("Use a private Suite 1 copy");
+     var copy=Path.Combine(qa,"proof.docx");
+     File.Copy(source,copy);
+     doc=word.Documents.Open(copy,ReadOnly:false,AddToRecentFiles:false);
+    }else if(!live)doc.SaveAs2(Path.Combine(qa,"proof.docx"),16,AddToRecentFiles:false);
     word.Selection.SetRange(0,0);
     var type=asm.GetType("PagePilot.Connect");
     host=Activator.CreateInstance(type);type.GetField("App",Flags).SetValue(host,word);
@@ -115,6 +134,8 @@ class WordCorrections {
     type.GetMethod("StartBridge",Flags).Invoke(host,null);
     var start=new ProcessStartInfo(Path.Combine(dist,"Python","python.exe"),compose?"-u tests/word_composition.py"+(merged?" --merged":drawing?" --draw":burst?" --stress --burst":stress?" --stress":charts?" --charts":batch?" --batch":""):headers?"-u tests/header_lines.py":"-u tests/word_corrections.py"){
       UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Environment.CurrentDirectory};
+    if(tables)start.Arguments+=repair?" --repair":" --tables";
+    if(reopen)start.Arguments+=" --reopen";
     if(large)start.EnvironmentVariables["PAGEPILOT_TEST_LARGE"]="1";
     if(live){
      start.FileName=Path.Combine(dist,"Browser","electron.exe");
@@ -172,7 +193,7 @@ class WordCorrections {
       child.ErrorDataReceived+=(sender,line)=>Console.WriteLine(line.Data);child.BeginErrorReadLine();
       child.OutputDataReceived+=(sender,line)=>Console.WriteLine(line.Data);child.BeginOutputReadLine();
      }
-     var stop=DateTime.UtcNow.AddSeconds(charts?1000:live?340:batch?320:145);
+     var stop=DateTime.UtcNow.AddSeconds(charts?1000:tables?480:live?340:batch?320:145);
      while(!child.HasExited){
       if(charts)foreach(var p in Process.GetProcessesByName("EXCEL"))using(p)if(!excelBefore.Contains(p.Id))excelNew.Add(p.Id);
       if(DateTime.UtcNow>stop){child.Kill();throw new Exception("Word correction test timeout");}
@@ -200,6 +221,40 @@ class WordCorrections {
       doc.SaveAs2(saved,16,AddToRecentFiles:false);
      }
      doc.Close(0);doc=word.Documents.Open(saved,ReadOnly:true,AddToRecentFiles:false);
+     if(reopen){
+      dynamic chart=doc.InlineShapes[1].Chart;
+      if((string)chart.SeriesCollection(1).Name!="Reopened A"||(int)chart.SeriesCollection(2).Points().Count!=4||
+         (int)doc.InlineShapes.Count!=10)throw new Exception("Reopened series update");
+      Console.WriteLine("PASS reopened workbook and resized series persisted");return;
+     }
+     if(tables){
+      if((int)doc.Tables.Count!=4||!(bool)doc.Saved||
+         (repair?(int)doc.InlineShapes.Count!=1:
+          (int)doc.Paragraphs[1].OutlineLevel!=1||!((string)doc.Content.Text).Contains("Final after second save")))
+       throw new Exception("Table or second save readback");
+      int cells=0;
+      for(int i=1;i<=4;i++){
+       dynamic table=doc.Tables[i],p=table.Range.ParagraphFormat;
+       if((int)p.OutlineLevel!=10||(int)table.Cell(1,1).Range.ParagraphFormat.KeepWithNext==0||
+          (int)table.Cell(2,1).Range.ParagraphFormat.KeepWithNext!=0||(int)p.KeepTogether!=0||(int)p.PageBreakBefore!=0||
+          (float)p.SpaceBefore>1||(float)p.SpaceAfter>1)throw new Exception("Inherited heading");
+       // Whole-table Font.Size can include synthetic end-of-row marks
+       // (wdUndefined). Check each real cell, including the header.
+       dynamic physical=table.Range.Cells;
+       int length=physical.Count;
+       float size=(int)table.Columns.Count>=7?9f:10.5f;
+       for(int k=1;k<=length;k++)
+        if((float)physical[k].Range.Font.Size!=size)throw new Exception("Unexpected size at "+i+"/"+k);
+
+       cells+=(int)table.Range.Cells.Count;
+       for(int j=1;j<=(int)table.Columns.Count;j++)Console.Write(Math.Round((float)table.Columns[j].Width)+" ");
+       Console.WriteLine();
+      }
+      int pages=doc.ComputeStatistics(2);
+      Console.WriteLine("PASS disk readback, body cells="+cells+" pages="+pages);
+      if(cells!=287||pages>10)throw new Exception("Unexpected table pagination");
+      return;
+     }
      if(large){
       if((int)doc.Paragraphs.Count!=6008||!((string)doc.Content.Text).Contains("line-8")||
           !((string)doc.Sections[1].Headers[1].Range.Text).Contains("Stable header"))throw new Exception("Large save");

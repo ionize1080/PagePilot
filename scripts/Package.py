@@ -8,7 +8,7 @@ import zipfile
 parser=argparse.ArgumentParser()
 parser.add_argument('--output',required=True)
 parser.add_argument('--chatbox-source',required=True)
-parser.add_argument('--version',default='0.6.6')
+parser.add_argument('--version',default='0.6.8')
 args=parser.parse_args()
 repo=Path(__file__).resolve().parents[1]
 stage=(repo/'dist').resolve().parent

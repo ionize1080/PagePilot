@@ -1,7 +1,7 @@
 // The renderer must distinguish rejection before dispatch from a lost write.
 'use strict';
 const assert=require('node:assert/strict');
-const {agent,model,opts,config,step,messages,collect,word,pair,saved,ctx,recovery}=require('./agent-harness.cjs');
+const {agent,model,opts,config,step,messages,collect,word,ws,pair,saved,ctx,recovery}=require('./agent-harness.cjs');
 const key=word+'pagepilot_replace_batch',read=word+'pagepilot_context';
 const run=(tools,fn)=>collect(agent.stream(model(fn),messages,opts(tools),{...config,windowSize:32768}));
 const args={expected_revision:'one',replacements:[{paragraph:2,old:'1',new:'2'}]};
@@ -81,6 +81,124 @@ async function denial(){
   assert.equal(count,1);assert.equal(saved().actions.at(-1).status,'denied');
   console.log('PASS rejection blocks a fresh approval attempt');
 }
+async function saveAgain(){
+  const save=word+'word_live_save',edit=word+'pagepilot_object_edit';
+  const prior=ctx.window.pagepilot.context;
+  const doc={...await prior(),saved:false};
+  let saves=0;
+  ctx.window.pagepilot.context=async()=>doc;
+  try{
+    const catalog={
+      [save]:{execute:async()=>{saves++;doc.saved=true;return {success:true,path:doc.path};}},
+      [edit]:{execute:async()=>{doc.saved=false;return {status:'completed'};}}
+    };
+    const edited=await run(catalog,async function*(input,o){
+      await o.tools[edit].execute({handle:'a'});
+      yield step(o,[],'stop');
+    });
+    assert(edited.some(c=>c.text?.includes('尚未保存到磁盘')));
+    assert.equal(saved().status,'done');
+    assert.equal(saves,0);
+    for(const finishDirty of [false,true]){
+      let round=0;
+      await run(catalog,async function*(input,o){
+        if(!round++){
+          await o.tools.agent_tools.execute({query:'word_live_save'});
+          yield step(o,pair('discover','word_live_save'));return;
+        }
+        const write=o.tools[save].execute;
+        assert.equal((await write({})).verified,true);
+        await assert.rejects(write({}),/不能自动重放/);
+        await o.tools[edit].execute({handle:'a'});
+        if(!finishDirty)assert.equal((await write({})).saved,true);
+        yield step(o,[],'stop');
+      });
+      assert.equal(saved().status,finishDirty?'paused':'done');
+      assert(Number.isSafeInteger(saved().blockedSaveStep));
+      assert.equal(saved().wordSave.saved,!finishDirty);
+      if(finishDirty)assert.match(saved().pauseReason,/未保存/);
+    }
+    assert.equal(saves,3);
+    let stepNo=0;
+    const destination='C:\\proof\\other.docx';
+    await run({...catalog,[save]:{execute:async args=>{
+      if(args.save_as)doc.path=args.save_as;
+      doc.saved=true;
+      return {success:true,verified:true,id:doc.id,path:doc.path,saved_as:args.save_as};
+    }}},async function*(_,o){
+      if(!stepNo++){
+        await o.tools.agent_tools.execute({query:'word_live_save'});
+        yield step(o,pair('discover','word_live_save'));return;
+      }
+      await o.tools[save].execute({save_as:destination});
+      assert.equal(saved().document,destination);
+      await o.tools[edit].execute({handle:'after'});
+      await o.tools[save].execute({});
+      yield step(o,[],'stop');
+    });
+    assert.equal(saved().status,'done');
+    console.log('PASS verified Save As follows the same Word instance and authorizes no replay');
+    console.log('PASS same-document save/edit/save, clean duplicate blocked, final dirty document pauses');
+  }finally{ctx.window.pagepilot.context=prior;}
+}
+async function reviewOnly(){
+  const doc=await ctx.window.pagepilot.context();
+  const catalog={
+    [key]:{execute:async()=>{throw Error('lost response');}},
+    [read]:{execute:async()=>({document:{...doc,revision:'r',paragraphs:[{index:1,text:'checked'}]}})}
+  };
+  await run(catalog,async function*(_,o){
+    await assert.rejects(o.tools[key].execute(args),/lost response/);
+    yield step(o,[],'stop');
+  });
+  assert(saved().pending);
+  let calls=0;
+  const resume={...config,history:[...config.history,{role:'assistant',id:'a'},
+    {...config.history[0],id:'next',contentParts:[{type:'text',text:agent.reviewedCommand}]}],answer:'after-review'};
+  await collect(agent.stream(model(async function*(_,o){
+    if(!calls++){
+      await assert.rejects(o.tools[key].execute(args),/重新读取/);
+      const body=pair('verify',await o.tools[read].execute({}));
+      for(const item of body)item.content.at(-1).toolName=read;
+      yield step(o,body);return;
+    }
+    await assert.rejects(o.tools[key].execute(args),/不能自动重放/);
+    yield step(o,[],'stop');
+  }),messages,opts(catalog),resume));
+  assert.equal(calls,2);
+  assert.equal(saved().pending,null);
+  assert.equal(saved().actions.at(-1).status,'reviewed; outcome unknown');
+  console.log('PASS human-reviewed continuation requires fresh read and blocks original signature');
+}
+async function sources(){
+  const list=ws+'workspace_list',merge=word+'merge_documents';
+  const names=['a.docx','b.docx','c.docx'];
+  let round=0,merges=0;
+  await run({
+    [list]:{execute:async a=>({entries:a.directory_id?names.map((name,i)=>({name,id:'file'+i,revision:'stamp'+i,kind:'file',supported:true})):
+      [{id:'folder:',name:'docs',kind:'folder'}]})},
+    [merge]:{execute:async a=>{
+      merges++;
+      assert.deepEqual(Array.from(a.source_filenames),['ppref:w:stamp1:file1','ppref:w:stamp0:file0','ppref:w:stamp2:file2','C:\\test\\d.docx']);
+      return {status:'completed',operation:'merge_documents',verified:true,saved:true,filename:'out.docx',count:4};
+    }}
+  },async function*(input,o){
+    if(!round++){
+      await o.tools[list].execute({});
+      await o.tools[list].execute({directory_id:'G1'});
+      await o.tools.agent_tools.execute({query:'merge_documents'});
+      yield step(o,pair('discover','merge_documents'));return;
+    }
+    const exec=o.tools[merge].execute;
+    for(const bad of ['F99','../a.docx','elsewhere/a.docx','ppref:w:s:file1'])
+      await assert.rejects(exec({target_filename:'out.docx',source_filenames:['F1',bad]}));
+    await exec({target_filename:'out.docx',source_filenames:['F2','a.docx','docs/c.docx','C:\\test\\d.docx']});
+    yield step(o,[],'stop');
+  });
+  assert.equal(merges,1);
+  assert.equal(saved().actions.at(-1).verified,true);
+  console.log('PASS workspace refs, filenames, directory prefix and absolute source order');
+}
 async function unknown(){
   for(const message of ['ECONNRESET','invalid range','quoted [PP_NO_COMMIT] WORD_CHANGED',
     "Error calling tool 'workspace_analyze': [PP_NO_COMMIT] WORD_CHANGED",'[PP_NO_COMMIT] WORD_CHANGED extra',
@@ -109,5 +227,5 @@ async function unknown(){
   assert.equal(recovery.wordRejection(indexed,'pagepilot_replace_batch'),'AMBIGUOUS');
   assert.equal(recovery.wordRejection(indexed,'word_live_save'),undefined);
   assert.match(recovery.hint(indexed,false,key).message,/第 12 项/);
-  await conflict();await denial();await unknown();await uncertainReadback();
+  await conflict();await denial();await unknown();await uncertainReadback();await saveAgain();await sources();await reviewOnly();
 })().catch(e=>{console.error(e);process.exitCode=1;});

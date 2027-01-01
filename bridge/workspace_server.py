@@ -161,6 +161,9 @@ async def worker(operation, arguments):
         else:
             result = await _single_worker(operation, arguments)
         if 'error' in result:
+            if str(result['error']).startswith('[PDF_LOCKED]'):
+                from event_log import event
+                event('workspace.locked','code=PDF_LOCKED')
             if operation in ('analyze', 'excel_edit'):
                 # The phase comes from the worker, independently of user
                 # data and error text. Missing acknowledgements stay unknown.

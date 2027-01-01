@@ -46,7 +46,10 @@ try:
     reject(name,"CHANGED",filename=prior["path"],find_text="11.10",replace_text="unused")
     current = context()
     assert current["revision"] != prior["revision"] and "User edit" in current["paragraphs"][4]["text"]
-    reject("word_live_save","CHANGED",filename=current["path"])
+    receipt=call("word_live_save",filename=current["path"])
+    assert receipt['verified'] and receipt['saved'] and Path(receipt['path'])==file
+    assert Document(file).paragraphs[0].text=="Proof 88"
+    print("PASS selection-only movement during approved save")
     selected=call("pagepilot_selection",document=first["path"],max_chars=2)
     assert selected["ordinaryText"] and selected["truncated"] and selected["text"]=="ro",selected
     batch = "pagepilot_replace_batch"
@@ -64,7 +67,7 @@ try:
     assert Path(result["backup"]).is_file()
     after=context()
     assert after["paragraphs"][1]["text"]=="A=7.0 B=930.20\r" and after["paragraphs"][2]["text"]=="C=35 D=555.55\r"
-    assert Document(file).paragraphs[0].text=="Proof 77"
+    assert Document(file).paragraphs[1].text=="A=11.10 B=22.20"
     print("PASS 4 related corrections, one approved batch, changed lengths, tables and disk preserved")
     reject(name,"DENIED",filename=current["path"],find_text="Proof 88",replace_text="unused")
     call("word_live_save",filename=current["path"])

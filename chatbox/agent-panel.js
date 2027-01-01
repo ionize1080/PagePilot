@@ -357,6 +357,7 @@ window.pagepilotTaskPanel = host => {
     $('agent-warning').textContent=s?.pauseReason||(s?.pending?'写入结果尚未确认，不能自动重放。':'')||retrying||
       (blocked.length?blocked.length+' 个子任务需复核。'+(blocked[0].error||'').slice(0,100):'');
     $('agent-resume').hidden=$('agent-clear').hidden=!s||live||!!s.short;
+    $('agent-resume').textContent=s?.status==='paused'?'核对并继续':'继续任务';
     $('agent-pause').hidden=!live;
     list();
   }
@@ -403,8 +404,11 @@ window.pagepilotTaskPanel = host => {
   $('agent-resume').onclick=()=>{
     const t=document.querySelector('#message-input');
     if(!t||t.value.trim())return host.status('请先处理输入框里的草稿。',true);
-    panel.hidePopover();t.focus();
-    document.execCommand('insertText',false,pagepilotAgent.command);
+    const review=task?.status==='paused'&&/^(word_live_|pagepilot_)/.test(task.pending?.name||'');
+    if(review&&!window.confirm('请先在 Word 中检查上次操作的实际结果。确认后会保留这次记录，跳过结果不明的操作，并先回读正文。是否已完成核对？'))return;
+    if(panel.matches(':popover-open'))panel.hidePopover();
+    t.focus();
+    document.execCommand('insertText',false,review?pagepilotAgent.reviewedCommand:pagepilotAgent.command);
   };
   let frame;
   const listener=e=>{

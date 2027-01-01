@@ -49,6 +49,7 @@ namespace PagePilot {
    try{
     switch(tool){
      case "word_live_insert_paragraphs":plan=Insert(doc,a);break;
+     case "word_live_format_text":plan=FormatText(doc,a);break;
      case "word_live_add_table":plan=AddTable(doc,a);break;
      case "word_live_format_table":case "pagepilot_table_layout":plan=Format(doc,a);break;
      case "pagepilot_text_layout":plan=Layout(doc,a);break;
@@ -81,12 +82,14 @@ namespace PagePilot {
    if(Equals(fields["status"],"completed")){
     fields["success"]=true;fields["verified"]=true;
     foreach(var e in plan.Metadata)fields[e.Key]=e.Value;
+    try{fields["revision"]=host.TextRevision((object)doc,(int)doc.Paragraphs.Count);}
+    catch(Exception){Connect.Log("composition.revision.unavailable "+tool);}
    }
    last=null;
    try{
     var pending=host.Serving?WordSnapshot.Post((object)doc,ObjectTools.FlatOpc((object)doc)):System.Threading.Tasks.Task.FromResult(ObjectTools.Hash((object)doc));
     last=new Record{Id=request,Name=tool,Doc=new WeakReference((object)doc),Pending=pending,Result=fields};
-    if(Equals(fields["status"],"completed"))host.Observed((object)doc,pending,true);
+    if(Equals(fields["status"],"completed"))host.Observed(pending);
    }
    catch(Exception){Connect.Log("composition.receipt.unavailable "+tool);}
    return fields;
@@ -126,26 +129,97 @@ namespace PagePilot {
    bool after=append||Choice(Str(a,"position","after"),"before","after")==1;
    bool empty=total==1&&(string)anchor.Text=="\r";
    int start=empty?0:after?Math.Min((int)anchor.End,(int)doc.Content.End-1):(int)anchor.Start;
-   int first=empty?1:n+(after?1:0);
+   // At the first character AFTER a table, Word counts the preceding
+   // table in a collapsed Range. Compare its actual half-open interval.
+   bool follows=OutsideTables(doc,start);
+   if(follows&&after&&n==total&&(string)anchor.Text=="\r")empty=true;
+   int first=empty?n:n+(after?1:0);
    string block=string.Join("\r",texts);
    if(!empty)block=after&&n==total?"\r"+block:block+"\r";
    object resolved=ParagraphStyle(doc,Str(a,"style"));
-   Require((int)doc.Range(start,start).Tables.Count==0);
    return new Plan{Count=texts.Length,Metadata=new Args{{"paragraphs_inserted",texts.Length},{"first_paragraph",first}},Apply=()=>{
     doc.Range(start,start).Text=block;
     object style=resolved is int id?doc.Styles[id]:resolved;
     for(int i=0;i<texts.Length;i++){
      dynamic p=doc.Paragraphs[first+i];p.Style=style;
+     if((int)p.Range.ListFormat.ListType==2)p.Range.ListFormat.RemoveNumbers();
      Require((string)p.Range.Text==texts[i]+"\r");
     }
    }};
+  }
+  static bool OutsideTables(dynamic doc,int pos){
+   dynamic adjacent=doc.Range(pos,pos).Tables;
+   bool follows=false;
+   for(int i=1;i<=(int)adjacent.Count;i++){
+    dynamic r=adjacent[i].Range;
+    if(pos>=(int)r.Start&&pos<(int)r.End)throw new NotSupportedException();
+    if(pos==(int)r.End)follows=true;
+   }
+   return follows;
+  }
+  // Reserve space for complete numbers and identifiers. Give longer
+  // explanatory columns the remaining space, with a cap on outliers.
+  static readonly Regex TableToken=new Regex(@"[A-Za-z0-9+%-][A-Za-z0-9,./+%_-]*");
+  static float TablePointSize(int cols)=>cols>=7?9f:10.5f;
+  static float[] TableWidths(int cols,float available,List<Tuple<int,int,string>> values){
+   var units=Enumerable.Repeat(2d,cols).ToArray();
+   var minimum=Math.Min(34,available*.70/cols);
+   var floor=Enumerable.Repeat(minimum,cols).ToArray();
+   foreach(var v in values){
+    double width=0;
+    foreach(char c in v.Item3)width+=c<128 ? .55 : 1;
+    int j=v.Item2-1;
+    units[j]=Math.Max(units[j],Math.Min(36,width));
+    foreach(Match token in TableToken.Matches(v.Item3)){
+     if(token.Length<4||token.Length>20||!token.Value.Any(char.IsDigit))continue;
+     double span=token.Value.Sum(c=>c==','||c=='.' ? .29 : c=='-' ? .40 : char.IsDigit(c) ? .56 : .65);
+     floor[j]=Math.Max(floor[j],Math.Min(90,6+span*TablePointSize(cols)));
+    }
+   }
+   var requested=floor.Sum();
+   if(requested>available){
+    double scale=(available-minimum*cols)/(requested-minimum*cols);
+    return floor.Select(w=>(float)(minimum+(w-minimum)*scale)).ToArray();
+   }
+   double extra=(available-requested)/units.Sum();
+   return floor.Select((w,i)=>(float)(w+units[i]*extra)).ToArray();
+  }
+  static void FitColumns(dynamic table,int cols,List<Tuple<int,int,string>> values,Args meta){
+   dynamic page=table.Range.Sections[1].PageSetup;
+   float available=(float)page.PageWidth-(float)page.LeftMargin-(float)page.RightMargin-(float)page.Gutter;
+   if((int)page.TextColumns.Count>1)available=Math.Min(available,(float)page.TextColumns[1].Width);
+   if(available>=cols*15&&available<=1584){
+    var widths=TableWidths(cols,available,values);
+    table.AllowAutoFit=false;
+    for(int c=1;c<=cols;c++)table.Columns[c].SetWidth(widths[c-1],0);
+    // Re-enabling AutoFit lets background layout shrink a short header
+    // to one glyph per line and rewrites tblGrid after the receipt.
+    table.PreferredWidthType=2;table.PreferredWidth=100f;
+    meta["column_widths"]=widths;
+   }
+  }
+  static void TableBody(dynamic doc,dynamic table,bool fresh=true){
+   dynamic body=table.Range;
+   body.Paragraphs.Style=doc.Styles[-1];
+   if((int)body.ListFormat.ListType!=0)body.ListFormat.RemoveNumbers();
+   if(fresh)body.Font.Reset();
+   body.Font.Size=TablePointSize((int)table.Columns.Count);
+   table.LeftPadding=2.5f;table.RightPadding=2.5f;
+   dynamic p=body.ParagraphFormat;
+   p.Reset();p.Alignment=0;p.KeepWithNext=0;p.KeepTogether=0;p.PageBreakBefore=0;
+   p.SpaceBeforeAuto=0;p.SpaceAfterAuto=0;p.LineUnitBefore=0f;p.LineUnitAfter=0f;
+   p.SpaceBefore=0f;p.SpaceAfter=0f;p.LineSpacingRule=0;p.DisableLineHeightGrid=-1;
+   p.CharacterUnitFirstLineIndent=0f;p.FirstLineIndent=0f;
+   table.Rows.AllowBreakAcrossPages=-1;
+   Require((int)body.ParagraphFormat.OutlineLevel==10&&(int)body.ParagraphFormat.KeepWithNext==0);
   }
   static Plan AddTable(dynamic doc,Args a){
    int rows=Int(a,"rows",2),cols=Int(a,"cols",2);
    Require(rows>0&&cols>0&&cols<=63&&rows<=10000/cols);
    string where=Str(a,"position","end");
    int end=(int)doc.Content.End-1,at=where=="end"?end:where=="start"?0:int.Parse(where,CultureInfo.InvariantCulture);
-   Require(at>=0&&at<=end&&(int)doc.Range(at,at).Tables.Count==0);
+   Require(at>=0&&at<=end);
+   OutsideTables(doc,at);
    bool separate=false;
    for(int j=1;j<=(int)doc.Tables.Count;j++){
     dynamic r=doc.Tables[j].Range;
@@ -174,9 +248,23 @@ namespace PagePilot {
     if(separate){doc.Range(at,at).Text="\r";at++;}
     dynamic table=doc.Tables.Add(doc.Range(at,at),rows,cols,fit==0?0:1,fit);
     if(resolved!=null)table.Style=resolved;
-    foreach(var v in values)table.Cell(v.Item1,v.Item2).Range.Text=v.Item3;
+    var expected=new string[rows,cols];
+    foreach(var v in values){
+     expected[v.Item1-1,v.Item2-1]=v.Item3;
+     if(v.Item3.Length>0)table.Cell(v.Item1,v.Item2).Range.Text=v.Item3;
+    }
+    TableBody(doc,table);
+    if(fit==2&&cols>1&&values.Count>0)FitColumns(table,cols,values,meta);
     Require((int)doc.Tables.Count==before+1&&(int)table.Range.Cells.Count==rows*cols);
-    foreach(var v in values)Require((string)table.Cell(v.Item1,v.Item2).Range.Text==v.Item3+"\r\a");
+    // Word emits the cell mark after each cell and another at row end.
+    // One read avoids hundreds of round trips. Fall back for other modes.
+    var text=new System.Text.StringBuilder();
+    for(int row=0;row<rows;row++){
+     for(int col=0;col<cols;col++)text.Append(expected[row,col]).Append("\r\a");
+     text.Append("\r\a");
+    }
+    if((string)table.Range.Text!=text.ToString())
+     foreach(var v in values)Require((string)table.Cell(v.Item1,v.Item2).Range.Text==v.Item3+"\r\a");
     meta["start"]=(int)table.Range.Start;meta["end"]=(int)table.Range.End;
    }};
   }
@@ -193,13 +281,48 @@ namespace PagePilot {
    var edits=new List<Action>();var verify=new List<Func<bool>>();
    var cells=new List<Entry>();
    bool layout=a["tool"].Equals("pagepilot_table_layout");
+   var meta=new Args{{"table_index",index}};
+   if(layout&&Flag(a,"reset_body")){
+    // An explicit repair for older documents. Never silently restyle an
+    // existing table as part of header or formula changes.
+    if(!(bool)table.Uniform||rows>10000/cols||(int)range.Tables.Count!=1||
+       (int)range.Fields.Count!=0||(int)range.ContentControls.Count!=0||
+       (int)range.InlineShapes.Count!=0||(int)range.Revisions.Count!=0||
+       (int)range.ListFormat.ListType!=0)throw new NotSupportedException();
+    string original=range.Text;
+    var parts=original.Split(new[]{"\r\a"},StringSplitOptions.None);
+    if(parts.Length!=rows*(cols+1)+1)throw new NotSupportedException();
+    var values=new List<Tuple<int,int,string>>();
+    for(int i=0;i<rows;i++)for(int j=0;j<cols;j++)
+     values.Add(Tuple.Create(i+1,j+1,parts[i*(cols+1)+j]));
+    edits.Add(()=>{
+     TableBody(doc,table,false);
+     FitColumns(table,cols,values,meta);
+     Require((string)table.Range.Text==original);
+     meta["body_cells"]=values.Count;
+    });
+   }
    bool grid=layout&&(Flag(a,"three_line")||Flag(a,"repeat_header")||a.ContainsKey("diagonal")||a.ContainsKey("formulas"));
    if(grid||a.ContainsKey("cell_bold")||a.ContainsKey("cell_shading")||a.ContainsKey("cell_alignment")){
     dynamic list=range.Cells;
     int count=list.Count;
     if(count>10000||(int)range.Tables.Count>1)throw new NotSupportedException();
-    for(int i=1;i<=count;i++){
-     dynamic cell=list[i];cells.Add(new Entry{Row=cell.RowIndex,Col=cell.ColumnIndex,Cell=cell});
+    // On a rectangular grid a header-only update should not enumerate
+    // the entire table twice, once in preview and again after approval.
+    if(count==rows*cols&&(bool)table.Uniform){
+     int through=grid?Int(a,"header_rows",1):0;
+     foreach(string key in new[]{"cell_bold","cell_shading","cell_alignment"})
+      if(a.TryGetValue(key,out var changes))foreach(ArrayList edit in (ArrayList)changes){
+       int r=(int)edit[0];
+       through=Math.Max(through,r==0?rows:r);
+      }
+     if(a.ContainsKey("formulas")||a.ContainsKey("diagonal"))through=rows;
+     for(int i=0;i<Math.Min(through,rows)*cols;i++)
+      cells.Add(new Entry{Row=i/cols+1,Col=i%cols+1,Cell=list[i+1]});
+    }else{
+     for(int i=1;i<=count;i++){
+      dynamic cell=list[i];cells.Add(new Entry{Row=cell.RowIndex,Col=cell.ColumnIndex,Cell=cell});
+     }
     }
    }
    if(a.ContainsKey("autofit")){
@@ -264,7 +387,7 @@ namespace PagePilot {
      dynamic header=doc.Range((int)range.Start,(int)lastHeader.Cell.Range.End-1);
      Require((int)header.Rows.Count==headings);
      if(Flag(a,"repeat_header")){
-      edits.Add(()=>header.Rows.HeadingFormat=-1);
+      edits.Add(()=>{header.Rows.HeadingFormat=-1;header.ParagraphFormat.KeepWithNext=-1;});
       verify.Add(()=>(int)header.Rows.HeadingFormat==-1);
      }
      if(Flag(a,"three_line")){
@@ -302,7 +425,7 @@ namespace PagePilot {
     }
    }
    Require(edits.Count>0);
-   return new Plan{Count=edits.Count,Metadata=new Args{{"table_index",index}},Apply=()=>{
+   return new Plan{Count=edits.Count,Metadata=meta,Apply=()=>{
     foreach(var change in edits)change();
     Require(verify.All(test=>test()));
    }};
@@ -310,7 +433,9 @@ namespace PagePilot {
   // Never overwrite a PDF or accept a destination chosen by the model.
   static Plan Export(dynamic doc,Args a){
    string folder=Path.Combine(Connect.Data,"exports");
-   string path=Path.Combine(folder,"PagePilot-"+Guid.NewGuid().ToString("N")+".pdf");
+   string stem=Path.GetFileNameWithoutExtension((string)doc.Name);
+   if(string.IsNullOrWhiteSpace(stem)||stem.IndexOfAny(Path.GetInvalidFileNameChars())>=0)stem="PagePilot";
+   string path=Path.Combine(folder,stem.Substring(0,Math.Min(stem.Length,80))+"-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,8)+".pdf");
    var meta=new Args{{"path",path}};
    return new Plan{Metadata=meta,Apply=()=>{
     Directory.CreateDirectory(folder);

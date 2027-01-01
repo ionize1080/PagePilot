@@ -34,6 +34,24 @@ class SnapshotRegression {
    return Directory.GetFiles(Path.Combine(folder,"DataDirectory"),"*.docx.xml",SearchOption.AllDirectories).OrderBy(f=>f).ToArray();
   }
   var first=new object();var second=new object();
+  const string open="<w:p xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">";
+  const string run="<w:r><w:rPr><w:b/></w:rPr><w:t>";
+  const string end="</w:t></w:r>";
+  string sample=open+run+"(账面-核定)"+end+"</w:p>";
+  string split=open+run+"(账面"+end+run+"-"+end+run+"核定)"+end+"</w:p>";
+  var value=Check(first,sample);
+  if(value!=Check(first,split,true))throw new Exception("Word proofing split");
+  foreach(var changed in new[]{split.Replace("账面","帐面"),split.Replace("<w:b/>","<w:i/>"),
+      split.Replace(end+run,end+"<w:bookmarkStart w:id=\"1\"/>"+run),split.Replace("-"+end,"-"+end+"<w:r><w:br/></w:r>"),
+      split.Replace(run+"-",run.Replace("<w:b/>","<w:i/>")+"-"),split.Replace(run+"-",run+" -")})
+   if(value==Check(first,changed))throw new Exception("Lost text, formatting or structural change");
+  Console.WriteLine("PASS equivalent proofing split, changed text, spacing, styles, bookmark and break");
+  string settings=open.Replace("<w:p ","<w:settings ")+"<w:compat/></w:settings>";
+  if(Check(first,settings)!=Check(first,settings.Replace("<w:compat/>","<w:zoom w:percent=\"150\"/><w:compat/>"))||
+     Check(first,settings)==Check(first,settings.Replace("<w:compat/>","<w:trackRevisions/>")))
+   throw new Exception("Zoom or tracked changes comparison");
+  Console.WriteLine("PASS view zoom ignored, tracking change retained");
+  if(args.Length==1)return;
   var body=Backups(args[1]);
   foreach(string file in body)Check(first,File.ReadAllText(file));
   string original=File.ReadAllText(body.First());

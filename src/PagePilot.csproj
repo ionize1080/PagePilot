@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework><UseWindowsForms>true</UseWindowsForms>
     <LangVersion>latest</LangVersion><AssemblyName>PagePilot</AssemblyName>
-    <Version>0.6.6</Version><GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Version>0.6.8</Version><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion><GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Platforms>AnyCPU</Platforms>
   </PropertyGroup>
   <ItemGroup>

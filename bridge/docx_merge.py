@@ -11,8 +11,10 @@ from io import BytesIO
 import os
 from pathlib import Path
 import posixpath
+import re
 import tempfile
 from urllib.parse import unquote
+from uuid import uuid4
 import zipfile
 
 from lxml import etree as ET
@@ -30,7 +32,9 @@ STYLES, NUM, TYPES = 'word/styles.xml', 'word/numbering.xml', '[Content_Types].x
 REFERENCE = {W+k for k in ('pStyle', 'rStyle', 'tblStyle', 'basedOn', 'link', 'next', 'numStyleLink', 'styleLink')}
 AUDIT_TAGS = {W+k for k in ('t','delText','instrText','tab','br','drawing','pict','tbl','tr','tc',
              'gridSpan','vMerge','hyperlink','sectPr','footnoteReference','endnoteReference','commentReference')}
+AUDIT_TAGS.update({W+k for k in ('sdt','dataBinding','ins','del','moveFrom','moveTo')})
 AUDIT_TAGS.add('{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath')
+STORE = '{http://schemas.openxmlformats.org/officeDocument/2006/customXml}itemID'
 NS = {'r':REL[:-1], 'o':'urn:schemas-microsoft-com:office:office'}
 MAX_BATCH = 1024*1024*1024
 MAX_CONTENT = 256*1024*1024
@@ -88,34 +92,110 @@ def element(data):
     return node
 
 
+class ImportedParts(dict):
+    """Only inflate imported parts that actually reach the destination."""
+    def __init__(self, archive_file, data):
+        self.archive, self.data = archive_file, data
+        super().__init__((i.filename,None) for i in archive_file.infolist() if not i.is_dir())
+        require(len(self)==sum(not i.is_dir() for i in archive_file.infolist()),'FILE_INVALID')
+
+    def __getitem__(self,key):
+        value=super().__getitem__(key)
+        if value is None:
+            self[key]=value=part_data(self.archive,self.archive.getinfo(key),self.data)
+        return value
+
+
 class Package:
-    def __init__(self, data):
+    def __init__(self, data, imported=None):
         self.nodes = {}
         self.relations = {}
         self.counters = {}
         self.style_index = self.template = self.images = self.stories = self.bookmarks = None
         self.num_after = {}
-        with archive(data if isinstance(data,Path) else BytesIO(data)) as z:
-            self.parts = {i.filename: part_data(z,i,data) for i in z.infolist() if not i.is_dir()}
-            require(len(self.parts) == sum(not i.is_dir() for i in z.infolist()), 'FILE_INVALID')
+        self.control_ids = None
+        if imported is not None:
+            self.parts=ImportedParts(imported,data)
+        else:
+            with archive(data if isinstance(data,Path) else BytesIO(data)) as z:
+                self.parts = {i.filename: part_data(z,i,data) for i in z.infolist() if not i.is_dir()}
+                require(len(self.parts) == sum(not i.is_dir() for i in z.infolist()), 'FILE_INVALID')
         self.types = self.node(TYPES)
         self.overrides = {i.get('PartName').lstrip('/'): i.get('ContentType') for i in self.types.iter(CT+'Override')}
         self.defaults = {i.get('Extension').lower(): i.get('ContentType') for i in self.types.iter(CT+'Default')}
-        require(self.overrides.get(PART) == TYPE+'document.main+xml', 'FILE_INVALID')
+        require(self.overrides.get(PART,self.defaults.get('xml')) == TYPE+'document.main+xml', 'FILE_INVALID')
+        self.skipped = Counter()
         for name in self.parts:
             require(not name.startswith('/') and name == posixpath.normpath(name) and
                     not name.startswith('..') and '\\' not in name and ':' not in name, 'FILE_INVALID')
             require(not name.lower().startswith(('_xmlsignatures/', 'word/activex/', 'word/vbaproject')))
             if name.endswith('.rels'):
-                for link in self.node(name):
+                for link in list(self.node(name)):
                     if link.get('TargetMode') == 'External':
+                        # Never carry a live mail merge or external template into
+                        # the output. Keep the displayed document and fields.
+                        kind = link.get('Type')
+                        if name == relfile('word/settings.xml') and kind in (REL+'attachedTemplate', REL+'mailMergeSource'):
+                            tag = W+('mailMerge' if kind==REL+'mailMergeSource' else 'attachedTemplate')
+                            settings = self.node('word/settings.xml')
+                            for setting in list(settings.iterchildren(tag)):
+                                settings.remove(setting)
+                            self.node(name).remove(link)
+                            self.skipped[kind[len(REL):]] += 1
+                            continue
                         require(link.get('Type') == REL+'hyperlink')
         settings = self.node('word/settings.xml') if 'word/settings.xml' in self.parts else ()
         require(not any(n.tag == W+'documentProtection' and n.get(W+'enforcement') in ('1','true','on') for n in settings), 'FILE_TRACKED')
         self.even = any(n.tag == W+'evenAndOddHeaders' and n.get(VAL) not in ('0','false','off') for n in settings)
         self.body = self.node(PART).find(W+'body')
-        require(self.body is not None and len(self.body) and self.body[-1].tag == W+'sectPr')
-        require(next(self.body.iter(W+'altChunk', W+'dataBinding', W+'subDoc'),None) is None)
+        require(self.body is not None and len(self.body))
+        # A final section is optional in WordprocessingML.
+        if self.body[-1].tag != W+'sectPr':
+            require(self.body.find(W+'sectPr') is None)
+            ET.SubElement(self.body,W+'sectPr')
+        require(next(self.body.iter(W+'altChunk', W+'subDoc'),None) is None)
+        self.stores = {}
+        self.store_props = {}
+        for rel in self.node(relfile(PART)) if relfile(PART) in self.parts else ():
+            if rel.get('Type') != REL+'customXml':
+                continue
+            part = target(PART,rel)
+            if relfile(part) not in self.parts:
+                continue
+            for prop in self.node(relfile(part)):
+                if prop.get('Type') == REL+'customXmlProps':
+                    key = (self.node(target(part,prop)).get(STORE) or '').casefold()
+                    require(key and key not in self.stores and part in self.parts)
+                    self.stores[key] = part
+                    self.store_props[key] = target(part,prop)
+        self.bindings = {(n.get(W+'storeItemID') or '').casefold() for n in self.body.iter(W+'dataBinding')}
+        require(self.bindings <= self.stores.keys())
+
+    def enable_even_pages(self, destination=False):
+        # Word has one switch for the entire document. Make the effective
+        # default stories explicit on even pages before enabling that switch.
+        if self.even:
+            return
+        for section in self.body.iter(W+'sectPr'):
+            for tag in (W+'headerReference', W+'footerReference'):
+                for link in list(section.iterchildren(tag)):
+                    role=link.get(W+'type')
+                    if role=='even':
+                        section.remove(link)
+                    elif role=='default':
+                        even=deepcopy(link)
+                        even.set(W+'type','even')
+                        link.addnext(even)
+        if destination:
+            root=self.ensure('word/settings.xml','settings','settings')
+            switch=root.find(W+'evenAndOddHeaders')
+            if switch is None:
+                switch=ET.Element(W+'evenAndOddHeaders')
+                before={W+k for k in ('compat','docVars','rsids','themeFontLang','decimalSymbol','listSeparator')}
+                root.insert(next((i for i,n in enumerate(root) if n.tag in before),len(root)),switch)
+            switch.set(VAL,'1')
+            self.stories=None
+        self.even=True
 
     def allocate(self, root, tag, attr, count):
         key = (root,tag,attr)
@@ -133,6 +213,17 @@ class Package:
             default = next((k for k,s in styles.items() if s.get(W+'default') in ('1','true','on')
                             and s.get(W+'type')=='paragraph'),None)
             self.template = (data,styles,default)
+            self.shared_styles=set()
+            if data==self.parts.get(STYLES):
+                # Even byte-identical list styles must retain independent
+                # numbering. Exclude them and any style depending on them.
+                shared={k for k,v in styles.items() if next(v.iter(W+'numId'),None) is None}
+                while True:
+                    keep={k for k in shared if all(n.get(VAL) in shared for n in styles[k].iter(*REFERENCE))}
+                    if len(keep)==len(shared):
+                        self.shared_styles=keep
+                        break
+                    shared=keep
         return self.template[1:]
 
     def image_key(self, part, data, kind):
@@ -304,14 +395,58 @@ class Importer:
                 for item in self.src.body.iter(W+tag):
                     item.set(ID,mapping[item.get(ID)])
 
+    def referenced_lists(self,root):
+        # Walk the style and numbering dependency graph before cloning.
+        # A normal Word template contains many unused numbering galleries.
+        if next(root.iter(W+'numPicBullet'),None) is not None:
+            return None
+        styles,default=self.dst.source_styles(self.src.parts[STYLES]) if STYLES in self.src.parts else ({},None)
+        lookup={n.get(W+'numId'):n for n in root.iterchildren(W+'num')}
+        abstracts={n.get(W+'abstractNumId'):n for n in root.iterchildren(W+'abstractNum')}
+        if len(lookup)!=len(root.findall(W+'num')) or len(abstracts)!=len(root.findall(W+'abstractNum')):
+            return None
+        pending=list(self.parts.values())
+        if default:
+            pending.append(styles[default])
+        seen=set()
+        used={'num':set(),'abstractNum':set()}
+        while pending:
+            for ref in pending.pop().iter(*REFERENCE,W+'numId'):
+                key=ref.get(VAL)
+                if ref.tag!=W+'numId':
+                    if key in styles and key not in seen:
+                        seen.add(key)
+                        pending.append(styles[key])
+                    continue
+                if key=='0' or key in used['num']:
+                    continue
+                if key not in lookup:
+                    return None
+                num=lookup[key]
+                abstract=num.find(W+'abstractNumId')
+                if abstract is None or abstract.get(VAL) not in abstracts:
+                    return None
+                aid=abstract.get(VAL)
+                used['num'].add(key)
+                pending.append(num)
+                if aid not in used['abstractNum']:
+                    used['abstractNum'].add(aid)
+                    pending.append(abstracts[aid])
+        return used
+
     def numbering(self):
         if NUM not in self.src.parts:
             return
         root = self.src.node(NUM)
+        needed=self.referenced_lists(root)
+        if needed is not None and not needed['num']:
+            return
         dest = self.dst.ensure(NUM,'numbering','numbering')
         idmap = {}
         for tag, attr, mapping in [('numPicBullet','numPicBulletId',{}),('abstractNum','abstractNumId',idmap),('num','numId',self.nums)]:
             nodes = list(root.iterchildren(W+tag))
+            if needed is not None and tag in needed:
+                nodes=[n for n in nodes if n.get(W+attr) in needed[tag]]
             if not nodes:
                 continue
             new = self.dst.allocate(dest,W+tag,W+attr,len(nodes))
@@ -372,6 +507,9 @@ class Importer:
                     continue
                 style=src[key]
                 old=existing.get(key)
+                if old is not None and key in self.dst.shared_styles:
+                    self.styles[key]=key
+                    continue
                 if old is not None and ET.tostring(old,method='c14n')==ET.tostring(style,method='c14n') and not any(
                         n.tag in REFERENCE or n.tag==W+'numId' for n in style.iter()):
                     self.styles[key]=key
@@ -456,6 +594,40 @@ class Importer:
         dst.body.extend(list(src.body))
 
     def merge(self, page_break):
+        if self.src.even!=self.dst.even:
+            self.dst.enable_even_pages(destination=True)
+            self.src.enable_even_pages()
+        # A bound content control depends on an implicit customXml
+        # relationship, not an r:id in the body. Never silently rebind it.
+        for key in sorted(self.src.bindings):
+            part = self.copy(self.src.stores[key])
+            if key in self.dst.stores:
+                # Two reports from one template may use the same store ID
+                # for different records. Re-key just this imported copy.
+                fresh='{'+str(uuid4()).upper()+'}'
+                prop=self.copied[self.src.store_props[key]]
+                self.dst.node(prop).set(STORE,fresh)
+                for tree in self.parts.values():
+                    for node in tree.iter(W+'dataBinding'):
+                        if node.get(W+'storeItemID','').casefold()==key:
+                            node.set(W+'storeItemID',fresh)
+                key=fresh.casefold()
+            self.dst.link(PART,part,REL+'customXml')
+            self.dst.stores[key] = part
+        # Word may drop duplicate content-control IDs on reopen. Give each
+        # imported control its own ID without altering the displayed text.
+        if self.dst.control_ids is None:
+            self.dst.control_ids={n.get(VAL) for n in self.dst.body.iterfind('.//'+W+'sdtPr/'+W+'id')}
+        assigned=self.dst.control_ids
+        for node in self.src.body.iterfind('.//'+W+'sdtPr/'+W+'id'):
+            value=node.get(VAL)
+            if value in assigned:
+                value=len(assigned)+1
+                while str(value) in assigned:
+                    value+=1
+                value=str(value)
+                node.set(VAL,value)
+            assigned.add(value)
         self.references(self.src.body,PART)
         self.notes()
         self.numbering()
@@ -512,8 +684,14 @@ def validate(package, evidence, sections):
                 for value in package.node(owner).xpath('descendant-or-self::*/@r:*',namespaces=NS):
                     require(value in ids)
     count=Counter(t[0] for t in evidence)
-    return dict(sections=sections, tables=count[W+'tbl'], drawings=count[W+'drawing']+count[W+'pict'],
-                hyperlinks=count[W+'hyperlink'], orderedBody=True, relationships=True)
+    report = dict(sections=sections, tables=count[W+'tbl'], drawings=count[W+'drawing']+count[W+'pict'],
+                  hyperlinks=count[W+'hyperlink'], orderedBody=True, relationships=True)
+    if count[W+'sdt']:
+        report.update(controls=count[W+'sdt'], bindings=count[W+'dataBinding'])
+    changes = sum(count[W+k] for k in ('ins','del','moveFrom','moveTo'))
+    if changes:
+        report['revisions'] = changes
+    return report
 
 
 def check_closed(path):
@@ -628,6 +806,25 @@ def filename(value):
     return path.resolve()
 
 
+def merge_source(value, base):
+    # The renderer passes the revision from this chat's workspace listing.
+    # Resolve it on the local worker, before showing the actual paths for approval.
+    value = os.fspath(value)
+    require(isinstance(value,str),'FILE_INVALID')
+    if value.startswith('ppref:'):
+        from workspace_files import validated
+        _,workspace,expected,identifier = value.split(':',3)
+        require(re.fullmatch('[0-9a-f]{24}',expected) and not identifier.startswith('member:'),'FILE_INVALID')
+        path,stamp = validated(workspace,identifier)
+        require(stamp == expected,'FILE_CHANGED')
+        return filename(path)
+    path = Path(value)
+    if not path.is_absolute() and base:
+        require(not path.anchor and '..' not in path.parts,'FILE_INVALID')
+        path = base/path
+    return filename(path)
+
+
 @dataclass
 class Merge:
     output: Path
@@ -637,9 +834,19 @@ class Merge:
     sizes: list
     timings: dict
     streaming: bool
+    references: tuple = ()
+
+    def check_references(self):
+        # Approval may outlive a workspace grant, even if the file still exists.
+        try:
+            for ref,path in self.references:
+                require(merge_source(ref,None)==path,'FILE_CHANGED')
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            raise Rejected('FILE_CHANGED') from exc
 
     def commit(self):
         try:
+            self.check_references()
             with locked_inputs(self):
                 return self._commit()
         except OSError as exc:
@@ -649,6 +856,7 @@ class Merge:
         dest=None
         tmp=None
         evidence=[]
+        skipped=Counter()
         sections=0
         try:
             started=perf_counter()
@@ -664,15 +872,18 @@ class Merge:
                     return data
                 for i,data in enumerate(ordered_reads(pool,zip(self.sources,self.sizes,self.digests,strict=True),load),1):
                     tick=perf_counter()
-                    src=Package(data)
-                    evidence.extend(visible(src.body))
-                    sections+=sum(1 for _ in src.body.iter(W+'sectPr'))
-                    parsed+=perf_counter()-tick
-                    tick=perf_counter()
-                    if dest is None:
-                        dest=src
-                    else:
-                        Importer(dest,src,i).merge(self.page_break)
+                    with ExitStack() as stack:
+                        source_zip=None if dest is None else stack.enter_context(archive(data if isinstance(data,Path) else BytesIO(data)))
+                        src=Package(data,source_zip)
+                        skipped.update(src.skipped)
+                        evidence.extend(visible(src.body))
+                        sections+=sum(1 for _ in src.body.iter(W+'sectPr'))
+                        parsed+=perf_counter()-tick
+                        tick=perf_counter()
+                        if dest is None:
+                            dest=src
+                        else:
+                            Importer(dest,src,i).merge(self.page_break)
                     imported+=perf_counter()-tick
             writing=perf_counter()
             with tempfile.NamedTemporaryFile(dir=self.output.parent,prefix='.pagepilot-',suffix='.tmp',delete=False) as fp:
@@ -689,8 +900,12 @@ class Merge:
             audit_result=validate(reopened,evidence,sections)
             result=dict(operation='merge_documents',status='completed',success=True,saved=True,verified=True,
                         count=len(self.sources),name=self.output.name,filename=str(self.output),audit=audit_result)
+            if skipped:
+                result.update(omittedExternalSettings=dict(skipped),
+                              warning='未连接外部模板或邮件合并数据源，已保留正文。请向用户说明这些连接已移除。')
             verifying=perf_counter()
             with verify_sources(self):
+                self.check_references()
                 check_closed(self.output)
                 # Neither a race nor a retry may overwrite someone else's file.
                 if os.name=='nt':
@@ -722,9 +937,17 @@ class Merge:
 def prepare(args, document=None):
     try:
         started=perf_counter()
-        out=filename(args['target_filename'])
-        files=[filename(p) for p in args['source_filenames']]
+        current = Path(document['path']) if document and document.get('path') else None
+        base = current.parent if current and current.is_absolute() and current.parent.is_dir() else None
+        inputs = tuple(args['source_filenames'])
+        files=[merge_source(p,base) for p in inputs]
+        refs = tuple((ref,path) for ref,path in zip(inputs,files) if isinstance(ref,str) and ref.startswith('ppref:'))
         require(2<=len(files)<=500,'FILE_LIMIT')
+        output = Path(args['target_filename'])
+        if not output.is_absolute():
+            require(not output.anchor and '..' not in output.parts and output.name,'FILE_INVALID')
+            output = (base or files[0].parent)/output
+        out=filename(output)
         require(out not in files and not out.exists(),'FILE_EXISTS')
         require(out.parent.is_dir() and len(set(files))==len(files),'FILE_INVALID')
         if document and document.get('path'):
@@ -757,6 +980,6 @@ def prepare(args, document=None):
         args.update(target_filename=str(out),source_filenames=[str(p) for p in files])
         return Merge(out,files,digests,args.get('add_page_breaks',True),sizes,
                      dict(prepare=round((perf_counter()-started)*1000,2)),
-                     max(sizes)>MEMORY_INPUT or total>MAX_BYTES or expanded>MAX_CONTENT)
+                     max(sizes)>MEMORY_INPUT or total>MAX_BYTES or expanded>MAX_CONTENT,refs)
     except (OSError,zipfile.BadZipFile,ValueError,TypeError,KeyError) as exc:
         raise Rejected('FILE_INVALID') from exc

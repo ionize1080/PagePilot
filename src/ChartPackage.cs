@@ -33,7 +33,7 @@ namespace PagePilot {
     if(Environment.GetEnvironmentVariable("PAGEPILOT_DISABLE_RUST")=="1"||!File.Exists(exe))return null;
     using var timer=new WordTiming("chart.rust");
     try{
-     var json=new JavaScriptSerializer{MaxJsonLength=4194304};
+     var json=new JavaScriptSerializer{MaxJsonLength=16*1024*1024};
      var input=Utf8.GetBytes(json.Serialize(new{kind,names,categories=labels,values}));
      var start=new ProcessStartInfo(exe,"--chart-parts"){
       UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
@@ -92,13 +92,47 @@ namespace PagePilot {
      $"<pkg:part pkg:name='/word/embeddings/Data.xlsx' pkg:contentType='{Office}spreadsheetml.sheet' pkg:compression='store'>"+
      $"<pkg:binaryData>{Convert.ToBase64String(book)}</pkg:binaryData></pkg:part></pkg:package>";
    }
+   // Recognize a reopened package by reproducing its entire data workbook.
+   // No Excel activation, external link traversal, or trust in a file name.
+   public static ChartPackage Recognize(OwnedChart item,int type,int count){
+    try{
+     dynamic chartObject=item.Chart;
+     dynamic range=((dynamic)item.Inline).Range;
+     if((int)range.StoryType!=1||(int)range.Tables.Count!=0)return null;
+     dynamic paragraph=range.Paragraphs[1].Range;
+     if((int)paragraph.InlineShapes.Count!=1)return null;
+     XNamespace pkg="http://schemas.microsoft.com/office/2006/xmlPackage";
+     var xml=XDocument.Parse((string)paragraph.WordOpenXML);
+     var bin=xml.Descendants(pkg+"binaryData").SingleOrDefault();
+     if(bin==null)return null;
+     string kind=ChartTypes.FirstOrDefault(k=>k.Value==type).Key;
+     if(count>1&&(int)chartObject.SeriesCollection(count).AxisGroup==2)kind="combo";
+     if(kind==null)return null;
+     var names=new string[count];var values=new double[count][];
+     object[] labels=null;
+     for(int i=0;i<count;i++){
+      dynamic s=chartObject.SeriesCollection(i+1);
+      names[i]=Label((object)s.Name);
+      if(i==0)labels=Points((object)s.XValues).Select(v=>type==-4169?(object)ChartNumber(v):Label(v)).ToArray();
+      if(labels.Length>MaxPoints||!SameLabels((object)s.XValues,labels))return null;
+      values[i]=Points((object)s.Values).Select(ChartNumber).ToArray();
+      if(values[i].Length!=labels.Length)return null;
+     }
+     var candidate=Build(kind,names,labels,values);
+     return candidate!=null&&Convert.FromBase64String(bin.Value).SequenceEqual(candidate.book)?candidate:null;
+    }catch(Exception e){
+     Connect.Log("chart.recognize.unavailable "+e.GetType().Name);
+     return null;
+    }
+   }
    // Rebuild just the data references of a live chart we made. Preserve the
    // Word-authored style, axes, individual points, labels and secondary plots.
    // A changed workbook, foreign formula or extra relationship is ineligible.
+   public bool CanAppend=>Kind!="pie"&&Kind!="combo"&&Names.Length<MaxSeries;
    public bool Update(object document,OwnedChart owner,int count,IReadOnlyList<SeriesChange> changes,object[] labels){
     bool Ineligible(string reason){Connect.Log("chart.update.unsupported "+reason);return false;}
     dynamic doc=document,shape=owner.Inline;
-    if((bool)doc.TrackRevisions||count!=Names.Length||labels.Length!=Labels.Length)return false;
+    if((bool)doc.TrackRevisions||count!=Names.Length||labels.Length!=Labels.Length&&changes.Count!=count)return false;
     dynamic range=shape.Range;
     if((int)range.StoryType!=1||(int)range.End-(int)range.Start!=1||(int)range.Tables.Count!=0||
        range.ParentContentControl!=null||(int)range.Bookmarks.Count!=0||(int)range.Comments.Count!=0)return false;
@@ -129,10 +163,18 @@ namespace PagePilot {
     var geometry=extent.ToString(SaveOptions.DisableFormatting)+meta.ToString(SaveOptions.DisableFormatting);
     var series=root.Descendants(c+"ser").ToList();
     if(series.Count!=count||series.Where((s,i)=>(int?)s.Element(c+"idx")?.Attribute("val")!=i).Any())return Ineligible("series");
+    if(labels.Length<Labels.Length&&series.SelectMany(s=>s.Descendants(c+"dPt").Concat(s.Descendants(c+"dLbl")))
+       .Any(p=>(int?)p.Element(c+"idx")?.Attribute("val")>=labels.Length))return Ineligible("point formatting");
     var expected=XElement.Parse(chart);
     Require(root.Descendants(c+"f").Select(x=>x.Value).SequenceEqual(expected.Descendants(c+"f").Select(x=>x.Value)));
     var names=(string[])Names.Clone();
     var values=(double[][])Values.Clone();
+    bool append=changes.Count==1&&changes[0].Index==count+1;
+    if(append){
+     if(!CanAppend||!SameLabels(Labels,labels))return false;
+     Array.Resize(ref names,count+1);
+     Array.Resize(ref values,count+1);
+    }
     foreach(var edit in changes){
      names[edit.Index-1]=edit.Name;
      values[edit.Index-1]=edit.Data;
@@ -142,6 +184,10 @@ namespace PagePilot {
     var replacements=XElement.Parse(next.chart).Descendants(c+"ser").ToArray();
     foreach(var edit in changes){
      var replacement=replacements[edit.Index-1];
+     if(append){
+      series[count-1].AddAfterSelf(replacement);
+      continue;
+     }
      var target=series[edit.Index-1];
      foreach(string tag in new[]{"tx","cat","val","xVal","yVal"}){
       var part=replacement.Element(c+tag);

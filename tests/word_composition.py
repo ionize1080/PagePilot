@@ -64,6 +64,99 @@ def drawing():
    assert len(xml.xpath(f'//*[local-name()="{name}"]'))>=n,name
  print('PASS DrawingML gradient, cubic paths, connectors and SmartArt')
 
+def repair_suite():
+ # A private copy of the already completed report, not a new model run.
+ from docx import Document
+ def contents():
+  d=Document(file)
+  return [p.text for p in d.paragraphs],[[[c.text for c in r.cells] for r in t.rows] for t in d.tables],len(d.inline_shapes)
+ original=contents()
+ assert len(original[1])==4 and original[2]==1
+ for i,n in enumerate([128,28,35,96],1):
+  receipt=call('pagepilot_table_layout',document=str(file),table_index=i,reset_body=True,repeat_header=True,keep_rows=True)
+  assert receipt['body_cells']==n and min(receipt['column_widths'])>=34
+ # The original fallback also left non-heading body prose styled as
+ # Heading 1. Match only known paragraphs outside this fixture's tables.
+ paragraphs=call('pagepilot_context',count=500,max_chars=60000)['document']['paragraphs']
+ assert len(original[0])==32
+ def body_index(i):
+  # Match the local fixture without putting its business text in the repo.
+  text=original[0][i-1]
+  matches=[p['index'] for p in paragraphs if p['text'].rstrip('\r')==text]
+  assert text and len(matches)==1,i
+  return matches[0]
+ for i in (14,15,17,19,23,26,28,30,31,32):
+  call('word_live_format_text',start_paragraph=body_index(i),style_name='Normal')
+ for p in paragraphs:
+  if p['level']==1 and p['text']=='\r':
+   call('word_live_format_text',start_paragraph=p['index'],style_name='Normal',font_size=3)
+ call('word_live_format_text',start_paragraph=2,style_name='Normal',paragraph_alignment='center')
+ for i in (3,7,13,16,22,25,29):
+  call('pagepilot_text_layout',document=str(file),start=body_index(i),font_size_pt=15,
+       line_spacing='at_least 20pt',space_before='10pt',space_after='5pt',keep_with_next=True)
+ for i in (14,15,19,26,30):
+  call('pagepilot_text_layout',document=str(file),start=body_index(i),keep_together=True,keep_with_next=i in (14,26))
+ call('pagepilot_text_layout',document=str(file),start=1,font_size_pt=16,line_spacing='at_least 22pt',space_after='6pt',alignment='center')
+ call('word_live_format_text',start_paragraph=body_index(21),style_name='Caption')
+ call('word_live_save',filename=str(file))
+ assert context()['saved'] and contents()==original
+ call('pagepilot_export_pdf',document=str(file))
+ print('PASS full Suite1 paragraph and table texts, chart count, save and PDF')
+
+def table_suite():
+ # Optionally replay the exact 287 cell values. Never open or write the
+ # original document. The standalone regression uses the same dimensions.
+ from docx import Document
+ sizes=[(16,8),(4,7),(5,7),(16,6)]
+ source=os.environ.get('PP_VNC_DELIVERABLES')
+ if source:
+  with zipfile.ZipFile(source) as z:
+   ref=Document(io.BytesIO(z.read('Suite1_Reg_Reconciliation.docx')))
+  grids=[[[cell.text for cell in row.cells] for row in table.rows] for table in ref.tables]
+  assert [(len(g),len(g[0])) for g in grids]==sizes
+ else:
+  grids=[[['项目'+str(i) if j==0 else '请复核本行字段和口径' if j==cols-1 else '12,345.67'
+           for j in range(cols)] for i in range(rows)] for rows,cols in sizes]
+ insert='word_live_insert_paragraphs'
+ fmt='word_live_format_text'
+ call(insert,paragraphs=['对账核验'],position='end')
+ call(fmt,True,start_paragraph=1,style_name='Unknown style 99887',bold=True)
+ result=call(fmt,start_paragraph=1,style_name='Heading 1',paragraph_alignment='center')
+ assert result['verified'] and result['revision']==context()['revision']
+ call(fmt,start=0,end=2,bold=True,font_color='#104080',font_size=14)
+ call('word_live_save',filename=str(file))
+ assert context()['saved']
+ for i,data in enumerate(grids,1):
+  call(insert,paragraphs=['核对表 '+str(i)],style='标题 2',position='end')
+  table=call('word_live_add_table',data=data)
+  call(fmt,True,start=table['start'],end=table['start']+1,style_name='Heading 1')
+  call('word_live_format_table',table_index=i,cell_bold=[[1,0,True]])
+  call('pagepilot_table_layout',document=str(file),table_index=i,repeat_header=True)
+  call(insert,paragraphs=['表后正文 '+str(i)],position='end')
+ call(insert,paragraphs=['Final after second save'],position='end')
+ assert not context()['saved']
+ result=call('pagepilot_export_pdf',document=str(file))
+ assert Path(result['path']).is_file()
+ call('word_live_save',filename=str(file))
+ assert context()['saved']
+ output=Document(file)
+ for table,grid in zip(output.tables,grids,strict=True):
+  assert [[c.text for c in row.cells] for row in table.rows]==grid
+  assert all(p.style.style_id==output.styles['Normal'].style_id for row in table.rows for c in row.cells for p in c.paragraphs)
+ print('PASS localized styles, exact cell readback, table boundary, PDF and save/edit/save')
+ previous=file.read_bytes()
+ call('word_live_save',True,save_as=str(file))
+ call('word_live_save',True,save_as='unknown.bad')
+ copy=qa/'other.docx'
+ receipt=call('word_live_save',save_as=copy.name)
+ assert receipt['verified'] and receipt['saved'] and Path(receipt['path'])==copy
+ assert Path(call('pagepilot_context')['document']['path'])==copy
+ call(insert,paragraphs=['Save As follow-up'],position='end')
+ receipt=call('word_live_save')
+ assert receipt['saved'] and Path(receipt['path'])==copy and file.read_bytes()==previous
+ assert any('Save As follow-up' in p.text for p in Document(copy).paragraphs)
+ print('PASS save as, rebind, edit, save, original unchanged')
+
 def batch_suite():
  from docx import Document
  inputs=[]
@@ -100,12 +193,13 @@ def batch_suite():
  print('PASS 36 insertions, 53 ordered paragraphs, 12 sources, 17 chapters')
 
 def stress_suite():
- cats=[f'{i:04d} 组 & <A>' for i in range(256)]
- series=[dict(name=f'Team {j}',values=[i+j/10 for i in range(256)]) for j in range(1,9)]
+ n,points=(16,1024) if os.getenv('PAGEPILOT_TEST_WIDE_CHART')=='1' else (8,256)
+ cats=[f'{i:04d} 组 & <A>' for i in range(points)]
+ series=[dict(name=f'Team {j}',values=[i+j/10 for i in range(points)]) for j in range(1,n+1)]
  call('pagepilot_object_create',document=str(file),kind='chart',scope=dict(start=3,end=3),
-      parameters=dict(type='column',categories=cats,series=series,title='Stress 8 × 256',y_axis=dict(title='Units')))
- for j in range(1,9):
-  values=[-i*j/10 for i in range(256)]
+      parameters=dict(type='column',categories=cats,series=series,title=f'Stress {n} × {points}',y_axis=dict(title='Units')))
+ for j in range(1,n+1):
+  values=[-i*j/10 for i in range(points)]
   series[j-1]=dict(name=f'系列 {j} & <{j}>',values=values)
   if '--burst' in sys.argv:continue
   item=objects('chart',count=1)[0]
@@ -126,7 +220,26 @@ def stress_suite():
   rows=list(sheet.values)
   assert rows[0]==(None,*(s['name'] for s in series))
   assert rows[1:]==[(cat,*(s['values'][i] for s in series)) for i,cat in enumerate(cats)]
- print('PASS all 2048 edited worksheet values, names, categories and Word series')
+ print('PASS all',n*points,'edited worksheet values, names, categories and Word series')
+
+def reopened_suite():
+ row=objects('chart',count=1)[0]
+ args=dict(document=str(file),handle=row['handle'],operation='series_set')
+ call('pagepilot_object_edit',True,**args,parameters=dict(index=1,values=[3,4],categories=['x','y']))
+ call('pagepilot_object_edit',**args,parameters=dict(categories=['A','B','C','D'],series=[
+  dict(index=2,name='Reopened B',values=[1,2,3,4]),
+  dict(index=1,name='Reopened A',values=[4,3,2,1],data_labels=True,label_position='outside_end')]))
+ after=objects('chart',count=1)[0]['properties']
+ assert after['series'][0]['label_position']=='outside_end' and after['series'][1]['values']==[1,2,3,4],after
+ assert after['y_axis']['max']==8 and after['x_axis']['title']=='Market'
+ args['handle']=objects('chart',count=1)[0]['handle']
+ call('pagepilot_object_edit',**args,parameters=dict(index=3,name='New C',values=[5,6,7,8],categories=['A','B','C','D']))
+ call('word_live_save')
+ with zipfile.ZipFile(file) as z:
+  tabs=[load_workbook(io.BytesIO(z.read(n)),read_only=True) for n in z.namelist() if n.endswith('.xlsx')]
+  assert len(tabs)==10
+  assert any(list(w.active.values)==[(None,'Reopened A','Reopened B','New C'),('A',4,1,5),('B',3,2,6),('C',2,3,7),('D',1,4,8)] for w in tabs)
+ print('PASS reopened chart retained axes, updated data labels, cache and embedded sheet')
 
 def charts_suite():
  expanded=os.getenv('PAGEPILOT_TEST_CHART_EDITS')=='1'
@@ -241,8 +354,17 @@ try:
  if '--stress' in sys.argv:
   stress_suite()
   sys.exit(0)
+ if '--reopen' in sys.argv:
+  reopened_suite()
+  sys.exit(0)
  if '--charts' in sys.argv:
   charts_suite()
+  sys.exit(0)
+ if '--repair' in sys.argv:
+  repair_suite()
+  sys.exit(0)
+ if '--tables' in sys.argv:
+  table_suite()
   sys.exit(0)
  if '--batch' in sys.argv:
   batch_suite()

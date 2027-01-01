@@ -71,8 +71,8 @@ pub fn render(args: &Value) -> Option<Value> {
     let cats = args.get("categories")?.as_array()?;
     let names = args.get("names")?.as_array()?;
     let data = args.get("values")?.as_array()?;
-    if !(1..=256).contains(&cats.len())
-        || !(1..=8).contains(&names.len())
+    if !(1..=1024).contains(&cats.len())
+        || !(1..=16).contains(&names.len())
         || names.len() != data.len()
         || kind == "pie" && names.len() != 1
         || kind == "combo" && names.len() < 2

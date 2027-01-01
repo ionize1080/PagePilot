@@ -55,7 +55,7 @@ namespace PagePilot {
    string title=p.ContainsKey("title")?Text(p["title"],160):"";
    var labels=Categories(p,scatter);
    var series=((ArrayList)p["series"]).Cast<Args>().ToArray();
-   Require(labels.Length>=1&&labels.Length<=256&&series.Length>0&&series.Length<=(type==5?1:8));
+   Require(labels.Length>=1&&labels.Length<=MaxPoints&&series.Length>0&&series.Length<=(type==5?1:MaxSeries));
    Require(!combo||series.Length>=2);
    string[] names=series.Select(s=>Label(s["name"])).ToArray();
    var values=series.Select(Numbers).ToArray();
